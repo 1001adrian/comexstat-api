@@ -1,5 +1,8 @@
 import re
+from dataclasses import dataclass, field
 from enum import StrEnum
+
+LARGEST_STORABLE_AMOUNT = 2**63 - 1
 
 
 class DomainError(ValueError):
@@ -11,106 +14,116 @@ class TradeFlow(StrEnum):
     IMPORT = "import"
 
 
-class EmailAddress:
-    PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+def matching(pattern: re.Pattern, value: str, message: str) -> str:
+    if not pattern.fullmatch(value):
+        raise DomainError(message)
+    return value
 
-    def __init__(self, value: str):
-        normalized = value.strip().casefold()
-        if not self.PATTERN.match(normalized):
-            raise DomainError("email must be valid")
-        self._value = normalized
+
+@dataclass(frozen=True)
+class EmailAddress:
+    PATTERN = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+    value: str
+
+    def __post_init__(self) -> None:
+        normalized = self.value.strip().casefold()
+        matching(self.PATTERN, normalized, "email must be valid")
+        object.__setattr__(self, "value", normalized)
 
     def __str__(self) -> str:
-        return self._value
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, EmailAddress) and self._value == other._value
-
-    def __hash__(self) -> int:
-        return hash(self._value)
+        return self.value
 
 
+@dataclass(frozen=True)
 class PlainPassword:
     MINIMUM_LENGTH = 8
 
-    def __init__(self, value: str):
-        if len(value) < self.MINIMUM_LENGTH:
+    value: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if len(self.value) < self.MINIMUM_LENGTH:
             raise DomainError("password must be at least 8 characters")
-        self._value = value
 
     def reveal(self) -> str:
-        return self._value
+        return self.value
 
 
+@dataclass(frozen=True)
 class NcmCode:
-    PATTERN = re.compile(r"^\d{8}$")
+    PATTERN = re.compile(r"[0-9]{8}")
 
-    def __init__(self, value: str):
-        normalized = value.strip()
-        if not self.PATTERN.match(normalized):
-            raise DomainError("ncm_code must contain exactly 8 digits")
-        self._value = normalized
+    value: str
+
+    def __post_init__(self) -> None:
+        normalized = self.value.strip()
+        matching(self.PATTERN, normalized, "ncm_code must contain exactly 8 digits")
+        object.__setattr__(self, "value", normalized)
 
     def __str__(self) -> str:
-        return self._value
+        return self.value
 
 
+@dataclass(frozen=True)
 class YearMonth:
     FIRST_YEAR = 1997
     LAST_YEAR = 2100
 
-    def __init__(self, year: int, month: int):
-        if year < self.FIRST_YEAR or year > self.LAST_YEAR:
+    year: int
+    month: int
+
+    def __post_init__(self) -> None:
+        if self.year < self.FIRST_YEAR or self.year > self.LAST_YEAR:
             raise DomainError("year must be between 1997 and 2100")
-        if month < 1 or month > 12:
+        if self.month < 1 or self.month > 12:
             raise DomainError("month must be between 1 and 12")
-        self._year = year
-        self._month = month
-
-    @property
-    def year(self) -> int:
-        return self._year
-
-    @property
-    def month(self) -> int:
-        return self._month
 
 
+@dataclass(frozen=True)
 class BrazilianState:
-    CODES = frozenset([
-        "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO",
-        "MA", "MT", "MS", "MG", "PA", "PB", "PR", "PE", "PI",
-        "RJ", "RN", "RS", "RO", "RR", "SC", "SP", "SE", "TO",
-    ])
+    FEDERATIVE_UNITS = frozenset(
+        [
+            "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO",
+            "MA", "MT", "MS", "MG", "PA", "PB", "PR", "PE", "PI",
+            "RJ", "RN", "RS", "RO", "RR", "SC", "SP", "SE", "TO",
+        ]
+    )
+    COMEXSTAT_SPECIAL_CODES = frozenset(["CB", "EX", "MN", "ND", "RE", "ZN", "ZZ"])
 
-    def __init__(self, value: str):
-        normalized = value.strip().upper()
-        if normalized not in self.CODES:
-            raise DomainError("state_code must be a Brazilian UF")
-        self._value = normalized
+    value: str
+
+    def __post_init__(self) -> None:
+        normalized = self.value.strip().upper()
+        if normalized not in self.FEDERATIVE_UNITS | self.COMEXSTAT_SPECIAL_CODES:
+            raise DomainError("state_code must be a Brazilian UF or a Comexstat special code")
+        object.__setattr__(self, "value", normalized)
 
     def __str__(self) -> str:
-        return self._value
+        return self.value
 
 
+@dataclass(frozen=True)
 class CountryCode:
-    PATTERN = re.compile(r"^[A-Z]{3}$")
+    PATTERN = re.compile(r"[A-Z]{3}")
 
-    def __init__(self, value: str):
-        normalized = value.strip().upper()
-        if not self.PATTERN.match(normalized):
-            raise DomainError("country_code must be an ISO alpha-3 code")
-        self._value = normalized
+    value: str
+
+    def __post_init__(self) -> None:
+        normalized = self.value.strip().upper()
+        matching(self.PATTERN, normalized, "country_code must be an ISO alpha-3 code")
+        object.__setattr__(self, "value", normalized)
 
     def __str__(self) -> str:
-        return self._value
+        return self.value
 
 
+@dataclass(frozen=True)
 class NonNegativeAmount:
-    def __init__(self, value: int, field_name: str):
-        if value < 0:
-            raise DomainError(f"{field_name} must not be negative")
-        self._value = value
+    value: int
+    field_name: str = field(compare=False)
 
-    def value(self) -> int:
-        return self._value
+    def __post_init__(self) -> None:
+        if self.value < 0:
+            raise DomainError(f"{self.field_name} must not be negative")
+        if self.value > LARGEST_STORABLE_AMOUNT:
+            raise DomainError(f"{self.field_name} is too large")

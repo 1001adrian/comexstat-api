@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -40,7 +40,7 @@ class TradeRecordRow(Base):
     ncm_code: Mapped[str] = mapped_column(String(8), index=True)
     country_code: Mapped[str] = mapped_column(String(3), index=True)
     state_code: Mapped[str] = mapped_column(String(2), index=True)
-    fob_value_usd_cents: Mapped[int] = mapped_column(Integer)
-    net_weight_kg: Mapped[int] = mapped_column(Integer)
+    fob_value_usd_cents: Mapped[int] = mapped_column(BigInteger)
+    net_weight_kg: Mapped[int] = mapped_column(BigInteger)
     created_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

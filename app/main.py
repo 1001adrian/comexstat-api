@@ -1,10 +1,12 @@
+import logging
 import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -26,6 +28,7 @@ from app.logging_config import configure_logging
 from app.models import TradeRecordRow, UserRecord
 from app.schemas import (
     LoginRequest,
+    PageQuery,
     RegisterRequest,
     TokenResponse,
     TradeRecordRequest,
@@ -49,6 +52,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_application: FastAPI) -> AsyncIterator[None]:
         database.create_tables()
         yield
+        database.dispose()
 
     application = FastAPI(
         title="Comexstat API",
@@ -61,11 +65,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def log_requests(request: Request, call_next):
         request_id = request.headers.get("x-request-id", str(uuid.uuid4()))
         started = time.perf_counter()
-        response = await call_next(request)
+        failure = None
+        try:
+            response = await call_next(request)
+        except Exception as error:
+            failure = error
+            response = JSONResponse(
+                {"detail": "internal server error"}, status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         response.headers["x-request-id"] = request_id
-        logger.info(
-            "request completed",
+        logger.log(
+            logging.ERROR if failure else logging.INFO,
+            "request failed" if failure else "request completed",
+            exc_info=failure,
             extra={
                 "request_id": request_id,
                 "method": request.method,
@@ -109,12 +122,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             password = PlainPassword(payload.password)
         except DomainError as error:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
-        existing = session.scalar(select(UserRecord).where(UserRecord.email == str(email)))
-        if existing is not None:
-            raise HTTPException(status.HTTP_409_CONFLICT, "email already registered")
         user = UserRecord(email=str(email), password_hash=hasher.hash(password.reveal()))
         session.add(user)
-        session.commit()
+        try:
+            session.commit()
+        except IntegrityError as error:
+            session.rollback()
+            raise HTTPException(status.HTTP_409_CONFLICT, "email already registered") from error
         session.refresh(user)
         return UserResponse(id=user.id, email=user.email)
 
@@ -151,8 +165,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 state_code=str(BrazilianState(payload.state_code)),
                 fob_value_usd_cents=NonNegativeAmount(
                     payload.fob_value_usd_cents, "fob_value_usd_cents"
-                ).value(),
-                net_weight_kg=NonNegativeAmount(payload.net_weight_kg, "net_weight_kg").value(),
+                ).value,
+                net_weight_kg=NonNegativeAmount(payload.net_weight_kg, "net_weight_kg").value,
                 created_by_id=user.id,
             )
         except DomainError as error:
@@ -172,11 +186,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def list_trade_records(
         session: Annotated[Session, Depends(get_session)],
         user: Annotated[UserRecord, Depends(current_user)],
+        page: Annotated[PageQuery, Query()],
     ):
-        statement = select(TradeRecordRow).order_by(TradeRecordRow.year, TradeRecordRow.month)
+        statement = (
+            select(TradeRecordRow)
+            .order_by(TradeRecordRow.year, TradeRecordRow.month, TradeRecordRow.id)
+            .limit(page.limit)
+            .offset(page.offset)
+        )
         return list(session.scalars(statement))
 
     return application
-
-
-app = create_app()

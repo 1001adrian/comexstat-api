@@ -32,6 +32,7 @@ Development, Industry, Trade and Services (MDIC).
 ## Running with Docker
 
 ```bash
+python3 -c "import secrets; print('JWT_SECRET=' + secrets.token_hex(32))" > .env
 docker compose up --build
 curl http://localhost:8000/health
 ```
@@ -43,23 +44,27 @@ Interactive docs at <http://localhost:8000/docs>.
 ```bash
 python -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
-docker compose up db
-.venv/bin/uvicorn app.main:app --reload
+docker compose up -d db
+set -a && . ./.env && set +a
+.venv/bin/uvicorn app.main:create_app --factory --reload
 ```
 
 Configuration comes from `DATABASE_URL` and `JWT_SECRET` (see `.env.example`).
-The default secret is for local development only.
+`JWT_SECRET` is required, must have at least 32 bytes and has no default: the
+application refuses to start without it.
 
 ## Tests
 
 ```bash
+docker compose up -d db
+docker compose exec db createdb -U comexstat comexstat_test
 .venv/bin/pytest -q
 .venv/bin/ruff check .
 ```
 
-Tests run against in-memory SQLite through SQLAlchemy, which keeps CI fast and
-hermetic; the application itself targets PostgreSQL via Docker Compose. The models
-use portable column types so the same schema works on both.
+Tests run against PostgreSQL, the same engine the application targets. They drop and
+recreate every table, so they only accept a database whose name ends in `_test`
+(override with `TEST_DATABASE_URL`).
 
 ## Design notes
 

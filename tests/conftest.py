@@ -1,25 +1,40 @@
+import os
+
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, make_url
 
 from app.config import Settings
 from app.main import create_app
+from app.models import Base
+
+TEST_DATABASE_URL = os.environ.get(
+    "TEST_DATABASE_URL",
+    "postgresql+psycopg://comexstat:comexstat@localhost:5432/comexstat_test",
+)
+TEST_SECRET = "test-secret-with-at-least-32-bytes"
 
 
 @pytest.fixture
-def client():
-    settings = Settings(database_url="sqlite://", jwt_secret="test-secret-with-at-least-32-bytes")
+def database_url():
+    if not make_url(TEST_DATABASE_URL).database.endswith("_test"):
+        pytest.exit("TEST_DATABASE_URL must point to a database ending in _test")
+    engine = create_engine(TEST_DATABASE_URL)
+    Base.metadata.drop_all(engine)
+    engine.dispose()
+    return TEST_DATABASE_URL
+
+
+@pytest.fixture
+def client(database_url):
+    settings = Settings(database_url=database_url, jwt_secret=TEST_SECRET)
     with TestClient(create_app(settings)) as test_client:
         yield test_client
 
 
 @pytest.fixture
 def auth_headers(client):
-    client.post(
-        "/auth/register",
-        json={"email": "adrian@example.com", "password": "correct horse battery"},
-    )
-    response = client.post(
-        "/auth/login",
-        json={"email": "adrian@example.com", "password": "correct horse battery"},
-    )
+    credentials = {"email": "adrian@example.com", "password": "correct horse battery"}
+    client.post("/auth/register", json=credentials)
+    response = client.post("/auth/login", json=credentials)
     return {"Authorization": f"Bearer {response.json()['access_token']}"}

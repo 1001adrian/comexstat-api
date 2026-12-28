@@ -15,12 +15,15 @@ class Database:
     def _engine_options(self, database_url: str) -> dict:
         if database_url.startswith("sqlite"):
             return {"connect_args": {"check_same_thread": False}, "poolclass": StaticPool}
-        return {"pool_pre_ping": True}
+        return {"pool_pre_ping": True, "hide_parameters": True}
 
     def create_tables(self) -> None:
         from app import models
 
         models.Base.metadata.create_all(bind=self._engine)
+
+    def dispose(self) -> None:
+        self._engine.dispose()
 
     def session(self):
         return self._session_factory()

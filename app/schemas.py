@@ -1,6 +1,13 @@
 from pydantic import BaseModel, EmailStr, Field
 
-from app.domain import TradeFlow
+from app.domain import LARGEST_STORABLE_AMOUNT, TradeFlow
+
+MAXIMUM_PAGE_SIZE = 200
+
+
+class PageQuery(BaseModel):
+    limit: int = Field(default=50, ge=1, le=MAXIMUM_PAGE_SIZE)
+    offset: int = Field(default=0, ge=0, le=LARGEST_STORABLE_AMOUNT)
 
 
 class RegisterRequest(BaseModel):

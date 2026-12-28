@@ -134,3 +134,20 @@ def test_granting_an_unknown_user_reports_failure(client, database_url):
     database = Database(database_url)
     assert grant_writer(database, EmailAddress("nobody@example.com")) is False
     database.dispose()
+
+
+def test_security_headers_and_request_id_allowlist(client):
+    response = client.get("/health", headers={"x-request-id": "bad id with spaces!"})
+    assert response.headers["x-request-id"] != "bad id with spaces!"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+
+
+def test_auth_responses_are_not_stored_by_caches(client):
+    response = client.post(
+        "/auth/login", json={"email": "nobody@example.com", "password": "whatever-pass"}
+    )
+    assert response.status_code == 401
+    assert response.headers["cache-control"] == "no-store"

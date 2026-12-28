@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -38,6 +39,13 @@ from app.schemas import (
 from app.security import PasswordHasher, TokenService
 
 bearer_scheme = HTTPBearer(auto_error=False)
+REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}")
+SECURITY_HEADERS = {
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "referrer-policy": "no-referrer",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+}
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -62,7 +70,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @application.middleware("http")
     async def log_requests(request: Request, call_next):
-        request_id = request.headers.get("x-request-id", str(uuid.uuid4()))
+        supplied = request.headers.get("x-request-id", "")
+        request_id = supplied if REQUEST_ID_PATTERN.fullmatch(supplied) else str(uuid.uuid4())
         started = time.perf_counter()
         failure = None
         try:
@@ -74,6 +83,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         response.headers["x-request-id"] = request_id
+        for name, value in SECURITY_HEADERS.items():
+            response.headers[name] = value
+        if request.url.path.startswith("/auth/"):
+            response.headers["cache-control"] = "no-store"
         logger.log(
             logging.ERROR if failure else logging.INFO,
             "request failed" if failure else "request completed",

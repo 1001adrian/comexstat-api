@@ -17,11 +17,6 @@ class Database:
             return {"connect_args": {"check_same_thread": False}, "poolclass": StaticPool}
         return {"pool_pre_ping": True, "hide_parameters": True}
 
-    def create_tables(self) -> None:
-        from app import models
-
-        models.Base.metadata.create_all(bind=self._engine)
-
     def dispose(self) -> None:
         self._engine.dispose()
 

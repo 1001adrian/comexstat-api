@@ -1,14 +1,16 @@
 import os
 
 import pytest
+from alembic import command
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, make_url
+from sqlalchemy import create_engine, make_url, text
 
 from app.config import Settings
 from app.database import Database
 from app.domain import EmailAddress
 from app.grant_writer import grant_writer
 from app.main import create_app
+from app.migrations import alembic_config
 from app.models import Base
 
 TEST_DATABASE_URL = os.environ.get(
@@ -24,7 +26,10 @@ def database_url():
         pytest.exit("TEST_DATABASE_URL must point to a database ending in _test")
     engine = create_engine(TEST_DATABASE_URL)
     Base.metadata.drop_all(engine)
+    with engine.begin() as connection:
+        connection.execute(text("DROP TABLE IF EXISTS alembic_version"))
     engine.dispose()
+    command.upgrade(alembic_config(TEST_DATABASE_URL), "head")
     return TEST_DATABASE_URL
 
 

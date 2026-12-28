@@ -50,7 +50,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     logger = configure_logging()
     @asynccontextmanager
     async def lifespan(_application: FastAPI) -> AsyncIterator[None]:
-        database.create_tables()
         yield
         database.dispose()
 

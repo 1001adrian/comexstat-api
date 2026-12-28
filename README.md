@@ -13,7 +13,8 @@ Development, Industry, Trade and Services (MDIC).
 - FastAPI application with structured JSON request logs (request id, method, path,
   status, duration).
 - PostgreSQL persistence through SQLAlchemy 2 + psycopg 3, orchestrated with
-  Docker Compose (api + db, with a database healthcheck).
+  Docker Compose (api + db, with a database healthcheck). Schema changes go
+  through Alembic migrations; the application never creates tables on startup.
 - JWT authentication: register, login and `GET /auth/me`. Passwords are hashed with
   PBKDF2-HMAC-SHA256 from the standard library.
 - Initial trade-record model (flow, year/month, NCM code, country, Brazilian UF,
@@ -25,8 +26,8 @@ Development, Industry, Trade and Services (MDIC).
 ## Roadmap
 
 1. Scheduled collector for the Comexstat API (next step).
-2. Alembic migrations instead of `create_all` on startup.
-3. Aggregation endpoints (by NCM, country, state and period).
+2. Aggregation endpoints (by NCM, country, state and period).
+3. Rate limiting on the authentication endpoints.
 4. Public deploy with HTTPS.
 
 ## Running with Docker
@@ -37,7 +38,13 @@ docker compose up --build
 curl http://localhost:8000/health
 ```
 
-Interactive docs at <http://localhost:8000/docs>.
+The api container runs `alembic upgrade head` before starting uvicorn, so the
+schema is migrated on every deploy. Interactive docs at
+<http://localhost:8000/docs>.
+
+A database created before Alembic was introduced (by the old `create_all`
+startup) already has the initial schema: mark it instead of recreating it with
+`alembic stamp head`.
 
 ## Access model
 
@@ -56,6 +63,7 @@ python -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
 docker compose up -d db
 set -a && . ./.env && set +a
+.venv/bin/alembic upgrade head
 .venv/bin/uvicorn app.main:create_app --factory --reload
 ```
 
@@ -72,9 +80,11 @@ docker compose exec db createdb -U comexstat comexstat_test
 .venv/bin/ruff check .
 ```
 
-Tests run against PostgreSQL, the same engine the application targets. They drop and
-recreate every table, so they only accept a database whose name ends in `_test`
-(override with `TEST_DATABASE_URL`).
+Tests run against PostgreSQL, the same engine the application targets. They drop
+every table and rebuild the schema by running the Alembic migrations, so they only
+accept a database whose name ends in `_test` (override with `TEST_DATABASE_URL`).
+A dedicated test also runs `alembic check`, failing if the models drift from the
+migrations.
 
 ## Design notes
 

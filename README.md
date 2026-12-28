@@ -39,6 +39,16 @@ curl http://localhost:8000/health
 
 Interactive docs at <http://localhost:8000/docs>.
 
+## Access model
+
+Trade data is public, so every authenticated user can read every record. Writing is
+restricted: new accounts are read-only, and write permission is granted from the
+server's command line.
+
+```bash
+docker compose exec api python -m app.grant_writer you@example.com
+```
+
 ## Running locally
 
 ```bash

@@ -107,6 +107,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or expired token")
         return user
 
+    def current_writer(user: Annotated[UserRecord, Depends(current_user)]) -> UserRecord:
+        if not user.can_write:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "write permission required")
+        return user
+
     @application.get("/health")
     def health():
         if not database.is_reachable():
@@ -152,7 +157,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def create_trade_record(
         payload: TradeRecordRequest,
         session: Annotated[Session, Depends(get_session)],
-        user: Annotated[UserRecord, Depends(current_user)],
+        user: Annotated[UserRecord, Depends(current_writer)],
     ):
         try:
             period = YearMonth(payload.year, payload.month)

@@ -5,6 +5,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, make_url
 
 from app.config import Settings
+from app.database import Database
+from app.domain import EmailAddress
+from app.grant_writer import grant_writer
 from app.main import create_app
 from app.models import Base
 
@@ -38,3 +41,11 @@ def auth_headers(client):
     client.post("/auth/register", json=credentials)
     response = client.post("/auth/login", json=credentials)
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+@pytest.fixture
+def writer_headers(auth_headers, database_url):
+    database = Database(database_url)
+    grant_writer(database, EmailAddress("adrian@example.com"))
+    database.dispose()
+    return auth_headers

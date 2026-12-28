@@ -8,26 +8,28 @@ import pytest
 
 from app.config import ConfigurationError, Settings
 from app.database import Database
+from app.domain import EmailAddress
+from app.grant_writer import grant_writer
 from app.logging_config import JsonFormatter
 from app.main import create_app
 from tests.test_api import TRADE_RECORD
 
 
-def test_large_amounts_are_stored(client, auth_headers):
+def test_large_amounts_are_stored(client, writer_headers):
     record = {
         **TRADE_RECORD,
         "fob_value_usd_cents": 60_000_000_000,
         "net_weight_kg": 10_000_000_000,
     }
-    response = client.post("/trade-records", json=record, headers=auth_headers)
+    response = client.post("/trade-records", json=record, headers=writer_headers)
     assert response.status_code == 201
     assert response.json()["fob_value_usd_cents"] == 60_000_000_000
     assert response.json()["net_weight_kg"] == 10_000_000_000
 
 
-def test_amount_beyond_bigint_is_a_validation_error(client, auth_headers):
+def test_amount_beyond_bigint_is_a_validation_error(client, writer_headers):
     record = {**TRADE_RECORD, "net_weight_kg": 2**63}
-    response = client.post("/trade-records", json=record, headers=auth_headers)
+    response = client.post("/trade-records", json=record, headers=writer_headers)
     assert response.status_code == 422
 
 
@@ -96,9 +98,9 @@ def test_unhandled_error_is_logged_with_request_id_and_exception(client, monkeyp
 
 
 @pytest.mark.parametrize("code", ["ND", "EX", "ZN"])
-def test_special_state_codes_are_accepted_by_the_api(client, auth_headers, code):
+def test_special_state_codes_are_accepted_by_the_api(client, writer_headers, code):
     record = {**TRADE_RECORD, "state_code": code}
-    response = client.post("/trade-records", json=record, headers=auth_headers)
+    response = client.post("/trade-records", json=record, headers=writer_headers)
     assert response.status_code == 201
 
 
@@ -107,16 +109,28 @@ def months_listed(client, headers, query):
     return [record["month"] for record in response.json()]
 
 
-def test_trade_records_are_paginated_in_a_stable_order(client, auth_headers):
+def test_trade_records_are_paginated_in_a_stable_order(client, writer_headers):
     for month in (3, 1, 2):
         record = {**TRADE_RECORD, "month": month}
-        client.post("/trade-records", json=record, headers=auth_headers)
-    assert months_listed(client, auth_headers, "?limit=2") == [1, 2]
-    assert months_listed(client, auth_headers, "?limit=2&offset=2") == [3]
-    assert months_listed(client, auth_headers, "") == [1, 2, 3]
+        client.post("/trade-records", json=record, headers=writer_headers)
+    assert months_listed(client, writer_headers, "?limit=2") == [1, 2]
+    assert months_listed(client, writer_headers, "?limit=2&offset=2") == [3]
+    assert months_listed(client, writer_headers, "") == [1, 2, 3]
 
 
 @pytest.mark.parametrize("query", ["?limit=201", "?limit=0", "?offset=-1"])
 def test_page_outside_the_bounds_is_rejected(client, auth_headers, query):
     response = client.get(f"/trade-records{query}", headers=auth_headers)
     assert response.status_code == 422
+
+
+def test_regular_user_can_read_but_not_write(client, auth_headers):
+    refused = client.post("/trade-records", json=TRADE_RECORD, headers=auth_headers)
+    assert refused.status_code == 403
+    assert client.get("/trade-records", headers=auth_headers).status_code == 200
+
+
+def test_granting_an_unknown_user_reports_failure(client, database_url):
+    database = Database(database_url)
+    assert grant_writer(database, EmailAddress("nobody@example.com")) is False
+    database.dispose()

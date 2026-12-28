@@ -55,22 +55,22 @@ def test_me_requires_authentication(client):
     assert client.get("/auth/me", headers=headers).status_code == 401
 
 
-def test_create_and_list_trade_records(client, auth_headers):
-    created = client.post("/trade-records", json=TRADE_RECORD, headers=auth_headers)
+def test_create_and_list_trade_records(client, writer_headers):
+    created = client.post("/trade-records", json=TRADE_RECORD, headers=writer_headers)
     assert created.status_code == 201
     assert created.json()["ncm_code"] == "09012100"
 
-    duplicate = client.post("/trade-records", json=TRADE_RECORD, headers=auth_headers)
+    duplicate = client.post("/trade-records", json=TRADE_RECORD, headers=writer_headers)
     assert duplicate.status_code == 409
 
-    listed = client.get("/trade-records", headers=auth_headers)
+    listed = client.get("/trade-records", headers=writer_headers)
     assert listed.status_code == 200
     assert len(listed.json()) == 1
 
 
-def test_trade_record_validation(client, auth_headers):
+def test_trade_record_validation(client, writer_headers):
     invalid = {**TRADE_RECORD, "month": 13}
-    response = client.post("/trade-records", json=invalid, headers=auth_headers)
+    response = client.post("/trade-records", json=invalid, headers=writer_headers)
     assert response.status_code == 422
 
     unauthenticated = client.post("/trade-records", json=TRADE_RECORD)

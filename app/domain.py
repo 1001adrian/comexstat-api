@@ -88,7 +88,7 @@ class BrazilianState:
             "RJ", "RN", "RS", "RO", "RR", "SC", "SP", "SE", "TO",
         ]
     )
-    COMEXSTAT_SPECIAL_CODES = frozenset(["CB", "EX", "MN", "ND", "RE", "ZN", "ZZ"])
+    COMEXSTAT_SPECIAL_CODES = frozenset(["CB", "ED", "EX", "MN", "ND", "RE", "ZN"])
 
     value: str
 

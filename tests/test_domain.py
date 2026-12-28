@@ -38,9 +38,11 @@ def test_brazilian_state_accepts_uf_and_rejects_unknown():
     assert str(BrazilianState("df")) == "DF"
     with pytest.raises(DomainError):
         BrazilianState("XX")
+    with pytest.raises(DomainError):
+        BrazilianState("ZZ")
 
 
-@pytest.mark.parametrize("code", ["ND", "EX", "ZN", "RE", "MN", "CB", "ZZ"])
+@pytest.mark.parametrize("code", ["ND", "EX", "ZN", "RE", "MN", "CB", "ED"])
 def test_brazilian_state_accepts_comexstat_special_codes(code):
     assert str(BrazilianState(code.lower())) == code
 

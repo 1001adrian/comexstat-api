@@ -21,11 +21,25 @@ Development, Industry, Trade and Services (MDIC).
   FOB value in USD cents, net weight in kg) with domain value objects validating
   each dimension and a unique constraint across dimensions.
 - `GET /health` reporting database reachability.
+- Comexstat collector foundation: a standard-library HTTP client for the official
+  `POST /general` query (monthly rows detailed by NCM, country and state, FOB and
+  net-kg metrics) with typed parsing into domain value objects. The CLI is dry-run
+  only for now — it fetches, parses and summarizes rows without writing anything:
+
+  ```bash
+  .venv/bin/python -m app.collect --flow export --from 2026-09 --to 2026-09 --ncm 04090000
+  ```
+
+  Verified live on 2026-12-28 against the MDIC API (120 honey-export rows for
+  2026-09). The API returns country and state as Portuguese labels, not codes, so
+  mapping labels to ISO alpha-3 country codes and UF abbreviations is the next step
+  before rows can be upserted.
 - Pytest suite and GitHub Actions CI running ruff + tests on every push.
 
 ## Roadmap
 
-1. Scheduled collector for the Comexstat API (next step).
+1. Collector persistence: country/state label mapping, upsert into `trade_records`
+   and scheduled runs.
 2. Aggregation endpoints (by NCM, country, state and period).
 3. Rate limiting on the authentication endpoints.
 4. Public deploy with HTTPS.

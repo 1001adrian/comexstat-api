@@ -1,6 +1,10 @@
+import gzip
+import http.client
 import json
+import time
 import urllib.error
 import urllib.request
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -15,8 +19,11 @@ from app.domain import (
 )
 
 DEFAULT_BASE_URL = "https://api-comexstat.mdic.gov.br"
+MAXIMUM_RETRY_DELAY_SECONDS = 60.0
 Transport = Callable[[str, dict], dict]
 GetTransport = Callable[[str], dict]
+Opener = Callable[..., object]
+Sleeper = Callable[[float], None]
 
 
 class ComexstatError(RuntimeError):
@@ -210,11 +217,23 @@ class ComexstatClient:
         timeout_seconds: float = 180.0,
         transport: Transport | None = None,
         get_transport: GetTransport | None = None,
+        max_attempts: int = 3,
+        retry_base_delay_seconds: float = 1.0,
+        opener: Opener | None = None,
+        sleeper: Sleeper | None = None,
     ) -> None:
+        if max_attempts < 1:
+            raise DomainError("max_attempts must be at least 1")
+        if retry_base_delay_seconds < 0:
+            raise DomainError("retry_base_delay_seconds must not be negative")
         self._base_url = base_url.rstrip("/")
         self._timeout_seconds = timeout_seconds
         self._transport = transport or self._post_json
         self._get_transport = get_transport or self._get_json
+        self._max_attempts = max_attempts
+        self._retry_base_delay_seconds = retry_base_delay_seconds
+        self._opener = opener or urllib.request.urlopen
+        self._sleeper = sleeper or time.sleep
         self._country_ids: dict[str, str] | None = None
         self._country_codes: dict[str, CountryCode] = {}
 
@@ -247,26 +266,92 @@ class ComexstatClient:
         return country_code_from_detail(detail)
 
     def _post_json(self, url: str, payload: dict) -> dict:
-        request = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
-            method="POST",
-        )
-        return self._send(request)
+        def build_request() -> urllib.request.Request:
+            return urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode(),
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "Accept-Encoding": "gzip",
+                },
+                method="POST",
+            )
+
+        return self._send(build_request)
 
     def _get_json(self, url: str) -> dict:
-        request = urllib.request.Request(
-            url, headers={"Accept": "application/json"}, method="GET"
-        )
-        return self._send(request)
+        def build_request() -> urllib.request.Request:
+            return urllib.request.Request(
+                url,
+                headers={"Accept": "application/json", "Accept-Encoding": "gzip"},
+                method="GET",
+            )
 
-    def _send(self, request: urllib.request.Request) -> dict:
-        try:
-            with urllib.request.urlopen(request, timeout=self._timeout_seconds) as response:
-                return json.loads(response.read().decode())
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
-            raise ComexstatError(f"Comexstat request failed: {error}") from error
+        return self._send(build_request)
+
+    def _send(self, build_request: Callable[[], urllib.request.Request]) -> dict:
+        for attempt in range(1, self._max_attempts + 1):
+            try:
+                with self._opener(
+                    build_request(), timeout=self._timeout_seconds
+                ) as response:
+                    return json.loads(decoded_body(response).decode())
+            except urllib.error.HTTPError as error:
+                error.close()
+                if not self._is_retryable_status(error.code) or attempt == self._max_attempts:
+                    raise ComexstatError(f"Comexstat request failed: {error}") from error
+                self._sleeper(self._retry_delay(attempt, error.headers))
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                ConnectionError,
+                http.client.IncompleteRead,
+            ) as error:
+                if attempt == self._max_attempts:
+                    raise ComexstatError(f"Comexstat request failed: {error}") from error
+                self._sleeper(self._retry_delay(attempt, None))
+            except (
+                json.JSONDecodeError,
+                UnicodeDecodeError,
+                gzip.BadGzipFile,
+                EOFError,
+                zlib.error,
+            ) as error:
+                raise ComexstatError(f"Comexstat request failed: {error}") from error
+        raise ComexstatError("Comexstat request failed: no attempt was made")
+
+    def _is_retryable_status(self, status_code: int) -> bool:
+        return status_code == 429 or status_code >= 500
+
+    def _retry_delay(self, attempt: int, headers: object) -> float:
+        retry_after = retry_after_seconds(headers)
+        delay = (
+            retry_after
+            if retry_after is not None
+            else self._retry_base_delay_seconds * 2 ** (attempt - 1)
+        )
+        return min(delay, MAXIMUM_RETRY_DELAY_SECONDS)
+
+
+def decoded_body(response: object) -> bytes:
+    body = response.read()
+    headers = getattr(response, "headers", None)
+    encoding = headers.get("Content-Encoding", "") if headers is not None else ""
+    if "gzip" in encoding.casefold():
+        return gzip.decompress(body)
+    return body
+
+
+def retry_after_seconds(headers: object) -> float | None:
+    value = headers.get("Retry-After") if headers is not None else None
+    if value is None:
+        return None
+    try:
+        seconds = float(str(value).strip())
+    except ValueError:
+        return None
+    return seconds if seconds >= 0 else None
 
 
 def extract_rows(response: dict) -> list[dict]:

@@ -281,3 +281,222 @@ def test_collect_caches_country_table_and_codes_across_calls():
     client.collect(query)
     client.collect(query)
     assert len(get_calls) == 2
+
+
+class FakeResponse:
+    def __init__(self, body):
+        self._body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *arguments):
+        return False
+
+    def read(self):
+        return self._body
+
+
+def http_error(status_code, retry_after=None):
+    import email.message
+    import io
+    import urllib.error
+
+    headers = email.message.Message()
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+    return urllib.error.HTTPError(
+        "https://example.test/general", status_code, "error", headers, io.BytesIO(b"")
+    )
+
+
+def client_with_outcomes(outcomes, delays, **overrides):
+    attempts = []
+
+    def opener(request, timeout):
+        attempts.append(request)
+        outcome = outcomes[len(attempts) - 1]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return FakeResponse(outcome)
+
+    client = ComexstatClient(
+        base_url="https://example.test",
+        opener=opener,
+        sleeper=delays.append,
+        **overrides,
+    )
+    return client, attempts
+
+
+def collect_one(client):
+    query = CollectionQuery(
+        TradeFlow.EXPORT, YearMonth(2026, 9), YearMonth(2026, 9), (NcmCode("04090000"),)
+    )
+    return client.collect(query)
+
+
+SUCCESS_BODY = b'{"success": true, "data": {"list": []}}'
+
+
+def test_collect_retries_rate_limit_honoring_retry_after():
+    delays = []
+    client, attempts = client_with_outcomes(
+        [http_error(429, retry_after="7"), SUCCESS_BODY], delays
+    )
+    assert collect_one(client) == []
+    assert len(attempts) == 2
+    assert delays == [7.0]
+
+
+def test_collect_retries_server_error_with_exponential_backoff():
+    delays = []
+    client, attempts = client_with_outcomes(
+        [http_error(503), http_error(500), SUCCESS_BODY], delays
+    )
+    assert collect_one(client) == []
+    assert len(attempts) == 3
+    assert delays == [1.0, 2.0]
+
+
+def test_collect_retries_transient_network_failure():
+    import urllib.error
+
+    delays = []
+    client, attempts = client_with_outcomes(
+        [urllib.error.URLError("connection reset"), SUCCESS_BODY], delays
+    )
+    assert collect_one(client) == []
+    assert len(attempts) == 2
+    assert delays == [1.0]
+
+
+def test_collect_does_not_retry_client_error():
+    delays = []
+    client, attempts = client_with_outcomes([http_error(400), SUCCESS_BODY], delays)
+    with pytest.raises(ComexstatError, match="HTTP Error 400"):
+        collect_one(client)
+    assert len(attempts) == 1
+    assert delays == []
+
+
+def test_collect_does_not_retry_malformed_body():
+    delays = []
+    client, attempts = client_with_outcomes([b"not json", SUCCESS_BODY], delays)
+    with pytest.raises(ComexstatError):
+        collect_one(client)
+    assert len(attempts) == 1
+    assert delays == []
+
+
+def test_collect_gives_up_after_max_attempts():
+    delays = []
+    client, attempts = client_with_outcomes(
+        [http_error(503), http_error(503), http_error(503), SUCCESS_BODY], delays
+    )
+    with pytest.raises(ComexstatError, match="HTTP Error 503"):
+        collect_one(client)
+    assert len(attempts) == 3
+    assert delays == [1.0, 2.0]
+
+
+def test_retry_delay_is_capped_even_when_retry_after_is_huge():
+    delays = []
+    client, _attempts = client_with_outcomes(
+        [http_error(429, retry_after="3600"), SUCCESS_BODY], delays
+    )
+    assert collect_one(client) == []
+    assert delays == [60.0]
+
+
+def test_retry_after_http_date_falls_back_to_backoff():
+    delays = []
+    client, _attempts = client_with_outcomes(
+        [http_error(429, retry_after="Wed, 30 Dec 2026 00:00:00 GMT"), SUCCESS_BODY],
+        delays,
+    )
+    assert collect_one(client) == []
+    assert delays == [1.0]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"max_attempts": 0}, {"retry_base_delay_seconds": -1.0}],
+)
+def test_client_rejects_invalid_retry_configuration(overrides):
+    with pytest.raises(DomainError):
+        ComexstatClient(**overrides)
+
+
+def test_collect_retries_response_cut_mid_body():
+    import http.client
+
+    class CutResponse(FakeResponse):
+        def read(self):
+            raise http.client.IncompleteRead(b"partial")
+
+    delays = []
+    attempts = []
+
+    def opener(request, timeout):
+        attempts.append(request)
+        if len(attempts) == 1:
+            return CutResponse(b"")
+        return FakeResponse(SUCCESS_BODY)
+
+    client = ComexstatClient(
+        base_url="https://example.test", opener=opener, sleeper=delays.append
+    )
+    assert collect_one(client) == []
+    assert len(attempts) == 2
+    assert delays == [1.0]
+
+
+def test_collect_requests_and_decodes_gzip_body():
+    import email.message
+    import gzip
+
+    class GzipResponse(FakeResponse):
+        def __init__(self, body):
+            super().__init__(body)
+            self.headers = email.message.Message()
+            self.headers["Content-Encoding"] = "gzip"
+
+    delays = []
+    attempts = []
+
+    def opener(request, timeout):
+        attempts.append(request)
+        return GzipResponse(gzip.compress(SUCCESS_BODY))
+
+    client = ComexstatClient(
+        base_url="https://example.test", opener=opener, sleeper=delays.append
+    )
+    assert collect_one(client) == []
+    assert attempts[0].get_header("Accept-encoding") == "gzip"
+    assert delays == []
+
+
+def test_collect_does_not_retry_malformed_gzip_body():
+    import email.message
+
+    class BrokenGzipResponse(FakeResponse):
+        def __init__(self):
+            super().__init__(b"not gzip")
+            self.headers = email.message.Message()
+            self.headers["Content-Encoding"] = "gzip"
+
+    delays = []
+    attempts = []
+
+    def opener(request, timeout):
+        attempts.append(request)
+        return BrokenGzipResponse()
+
+    client = ComexstatClient(
+        base_url="https://example.test", opener=opener, sleeper=delays.append
+    )
+    with pytest.raises(ComexstatError):
+        collect_one(client)
+    assert len(attempts) == 1
+    assert delays == []

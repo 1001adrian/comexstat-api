@@ -65,11 +65,23 @@ Development, Industry, Trade and Services (MDIC).
   Verified live on 2026-12-29: the 120 honey-export rows were stored,
   recollecting the same slice deleted 120 and inserted 120 with no
   duplicates, and an empty query left the 120 stored rows untouched.
+- Collector resilience: every Comexstat HTTP request (the query and the country
+  table lookups) retries up to 3 attempts on HTTP 429, HTTP 5xx and transient
+  network failures (including a response cut mid-body, observed live against
+  the MDIC API on 2026-12-29), with exponential backoff (1s, then 2s) and the server's
+  `Retry-After` seconds honored when present; any single wait is capped at 60s
+  so a scheduled run cannot hang on an absurd header. Other 4xx responses and
+  malformed bodies fail immediately instead of being retried. Requests also
+  ask for `Accept-Encoding: gzip` and decompress the body: observed live on
+  2026-12-29, the MDIC API cut uncompressed chunked responses mid-body for
+  this client while the gzipped response arrived whole (the same 120
+  honey-export rows), so gzip is both smaller and, in practice, more
+  reliable here.
 - Pytest suite and GitHub Actions CI running ruff + tests on every push.
 
 ## Roadmap
 
-1. Scheduled collector runs with retry on rate limits and server errors.
+1. Scheduled collector runs looping over months and NCM codes.
 2. Aggregation endpoints (by NCM, country, state and period).
 3. Rate limiting on the authentication endpoints.
 4. Public deploy with HTTPS.
@@ -162,3 +174,9 @@ migrations.
 - The collector writes as an existing user with write permission instead of
   bypassing the access model with a system account, keeping one rule for who
   may write trade records.
+- Retries cover only failures that can plausibly succeed unchanged — rate
+  limits, server errors and transient network failures. A 4xx other than 429
+  means the request itself is wrong and a malformed body means the contract
+  changed; repeating either would only delay the loud failure. `Retry-After`
+  is honored in its delta-seconds form and capped at 60s; the HTTP-date form
+  falls back to exponential backoff rather than trusting clock arithmetic.

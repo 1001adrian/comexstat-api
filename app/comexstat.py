@@ -5,10 +5,18 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
-from app.domain import BrazilianState, DomainError, NcmCode, TradeFlow, YearMonth
+from app.domain import (
+    BrazilianState,
+    CountryCode,
+    DomainError,
+    NcmCode,
+    TradeFlow,
+    YearMonth,
+)
 
 DEFAULT_BASE_URL = "https://api-comexstat.mdic.gov.br"
 Transport = Callable[[str, dict], dict]
+GetTransport = Callable[[str], dict]
 
 
 class ComexstatError(RuntimeError):
@@ -56,6 +64,10 @@ def parse_period(label: str) -> YearMonth:
         raise DomainError("period must use YYYY-MM format") from error
 
 
+def normalized_label(label: str) -> str:
+    return " ".join(label.casefold().split())
+
+
 STATE_LABELS = {
     "Acre": "AC",
     "Alagoas": "AL",
@@ -93,15 +105,41 @@ STATE_LABELS = {
     "Zona Não Declarada": "ZN",
 }
 STATE_CODES_BY_LABEL = {
-    " ".join(label.casefold().split()): code for label, code in STATE_LABELS.items()
+    normalized_label(label): code for label, code in STATE_LABELS.items()
 }
 
 
 def state_code_for_label(label: str) -> BrazilianState:
-    code = STATE_CODES_BY_LABEL.get(" ".join(label.casefold().split()))
+    code = STATE_CODES_BY_LABEL.get(normalized_label(label))
     if code is None:
         raise ComexstatError(f"unknown Comexstat state label: {label!r}")
     return BrazilianState(code)
+
+
+def country_ids_by_label(response: dict) -> dict[str, str]:
+    data = response.get("data") if isinstance(response, dict) else None
+    entries = data.get("list") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise ComexstatError("Comexstat country table has no data list")
+    ids = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("id") or not entry.get("text"):
+            raise ComexstatError("Comexstat country table has an unexpected entry shape")
+        ids[normalized_label(str(entry["text"]))] = str(entry["id"])
+    return ids
+
+
+def country_code_from_detail(response: dict) -> CountryCode:
+    data = response.get("data") if isinstance(response, dict) else None
+    code = data.get("coPaisIsoa3") if isinstance(data, dict) else None
+    if not isinstance(code, str) or not code.strip():
+        raise ComexstatError("Comexstat country detail has no ISO alpha-3 code")
+    try:
+        return CountryCode(code)
+    except DomainError as error:
+        raise ComexstatError(
+            f"Comexstat country detail has an invalid ISO alpha-3 code: {code!r}"
+        ) from error
 
 
 @dataclass(frozen=True)
@@ -110,6 +148,7 @@ class CollectedRow:
     period: YearMonth
     ncm_code: NcmCode
     country_label: str
+    country_code: CountryCode
     state_label: str
     fob_value_usd_cents: int
     net_weight_kg: int
@@ -118,13 +157,21 @@ class CollectedRow:
         return state_code_for_label(self.state_label)
 
 
-def parse_row(flow: TradeFlow, raw: dict) -> CollectedRow:
+def country_label_of(raw: dict) -> str:
+    label = raw.get("country") if isinstance(raw, dict) else None
+    if not isinstance(label, str) or not label.strip():
+        raise ComexstatError(f"unexpected Comexstat row shape: {sorted(raw)}")
+    return label.strip()
+
+
+def parse_row(flow: TradeFlow, raw: dict, country_code: CountryCode) -> CollectedRow:
     try:
         row = CollectedRow(
             flow=flow,
             period=YearMonth(int(raw["year"]), int(raw["monthNumber"])),
             ncm_code=NcmCode(str(raw["coNcm"])),
-            country_label=str(raw["country"]).strip(),
+            country_label=country_label_of(raw),
+            country_code=country_code,
             state_label=str(raw["state"]).strip(),
             fob_value_usd_cents=usd_cents(raw["metricFOB"]),
             net_weight_kg=int(Decimal(str(raw["metricKG"]))),
@@ -148,15 +195,42 @@ class ComexstatClient:
         base_url: str = DEFAULT_BASE_URL,
         timeout_seconds: float = 180.0,
         transport: Transport | None = None,
+        get_transport: GetTransport | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout_seconds = timeout_seconds
         self._transport = transport or self._post_json
+        self._get_transport = get_transport or self._get_json
+        self._country_ids: dict[str, str] | None = None
+        self._country_codes: dict[str, CountryCode] = {}
 
     def collect(self, query: CollectionQuery) -> list[CollectedRow]:
         response = self._transport(f"{self._base_url}/general?language=pt", query.payload())
-        rows = extract_rows(response)
-        return [parse_row(query.flow, row) for row in rows]
+        raw_rows = extract_rows(response)
+        codes = self._resolve_country_codes([country_label_of(row) for row in raw_rows])
+        return [
+            parse_row(query.flow, row, codes[normalized_label(country_label_of(row))])
+            for row in raw_rows
+        ]
+
+    def _resolve_country_codes(self, labels: list[str]) -> dict[str, CountryCode]:
+        for label in labels:
+            key = normalized_label(label)
+            if key not in self._country_codes:
+                self._country_codes[key] = self._fetch_country_code(label, key)
+        return self._country_codes
+
+    def _fetch_country_code(self, label: str, key: str) -> CountryCode:
+        if self._country_ids is None:
+            response = self._get_transport(f"{self._base_url}/tables/countries?language=pt")
+            self._country_ids = country_ids_by_label(response)
+        country_id = self._country_ids.get(key)
+        if country_id is None:
+            raise ComexstatError(f"unknown Comexstat country label: {label!r}")
+        detail = self._get_transport(
+            f"{self._base_url}/tables/countries/{country_id}?language=pt"
+        )
+        return country_code_from_detail(detail)
 
     def _post_json(self, url: str, payload: dict) -> dict:
         request = urllib.request.Request(
@@ -165,6 +239,15 @@ class ComexstatClient:
             headers={"Content-Type": "application/json", "Accept": "application/json"},
             method="POST",
         )
+        return self._send(request)
+
+    def _get_json(self, url: str) -> dict:
+        request = urllib.request.Request(
+            url, headers={"Accept": "application/json"}, method="GET"
+        )
+        return self._send(request)
+
+    def _send(self, request: urllib.request.Request) -> dict:
         try:
             with urllib.request.urlopen(request, timeout=self._timeout_seconds) as response:
                 return json.loads(response.read().decode())

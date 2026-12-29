@@ -35,14 +35,17 @@ Development, Industry, Trade and Services (MDIC).
   Since 2026-12-29 the collector resolves every state label to its UF (or
   Comexstat special) code using the official `/tables/uf` label table, and fails
   loudly on an unknown label instead of guessing; the dry-run sample shows the
-  resolved `state_code`. Mapping country labels to ISO alpha-3 codes is the next
-  step before rows can be upserted.
+  resolved `state_code`. Later the same day it also started resolving every
+  country label to its ISO alpha-3 code at collection time, through the
+  official `/tables/countries` table and each country's `coPaisIsoa3` detail
+  (cached per client, unknown labels fail loudly instead of being guessed);
+  verified live again on the same 120 honey-export rows, all countries
+  resolved. Upserting rows into `trade_records` is the next step.
 - Pytest suite and GitHub Actions CI running ruff + tests on every push.
 
 ## Roadmap
 
-1. Collector persistence: country label mapping, upsert into `trade_records`
-   and scheduled runs.
+1. Collector persistence: upsert into `trade_records` and scheduled runs.
 2. Aggregation endpoints (by NCM, country, state and period).
 3. Rate limiting on the authentication endpoints.
 4. Public deploy with HTTPS.

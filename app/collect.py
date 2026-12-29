@@ -49,6 +49,7 @@ def serializable(row) -> dict:
     values["flow"] = row.flow.value
     values["period"] = f"{row.period.year:04d}-{row.period.month:02d}"
     values["ncm_code"] = str(row.ncm_code)
+    values["country_code"] = str(row.country_code)
     values["state_code"] = str(row.state_code())
     return values
 

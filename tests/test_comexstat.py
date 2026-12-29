@@ -1,14 +1,16 @@
 import pytest
 
 from app.comexstat import (
+    STATE_LABELS,
     CollectedRow,
     CollectionQuery,
     ComexstatClient,
     ComexstatError,
     parse_period,
     parse_row,
+    state_code_for_label,
 )
-from app.domain import DomainError, NcmCode, TradeFlow, YearMonth
+from app.domain import BrazilianState, DomainError, NcmCode, TradeFlow, YearMonth
 
 RAW_ROW = {
     "year": "2026",
@@ -66,6 +68,38 @@ def test_parse_row_converts_fob_dollars_to_cents_and_keeps_labels():
 def test_parse_row_rejects_unexpected_shape():
     with pytest.raises(ComexstatError):
         parse_row(TradeFlow.EXPORT, {"year": "2026"})
+
+
+def test_state_labels_cover_every_federative_unit_and_special_code():
+    codes = {str(state_code_for_label(label)) for label in STATE_LABELS}
+    assert codes == BrazilianState.FEDERATIVE_UNITS | BrazilianState.COMEXSTAT_SPECIAL_CODES
+
+
+@pytest.mark.parametrize(
+    ("label", "code"),
+    [
+        ("Ceará", "CE"),
+        ("  são   paulo ", "SP"),
+        ("Estados Diversos - Café", "ED"),
+        ("Não Declarada", "ND"),
+    ],
+)
+def test_state_code_for_label_resolves_official_labels(label, code):
+    assert state_code_for_label(label) == BrazilianState(code)
+
+
+def test_state_code_for_label_rejects_unknown_label():
+    with pytest.raises(ComexstatError, match="unknown Comexstat state label"):
+        state_code_for_label("Nárnia")
+
+
+def test_parse_row_rejects_unknown_state_label_instead_of_guessing():
+    with pytest.raises(ComexstatError, match="unknown Comexstat state label"):
+        parse_row(TradeFlow.EXPORT, {**RAW_ROW, "state": "Nárnia"})
+
+
+def test_collected_row_exposes_resolved_state_code():
+    assert parse_row(TradeFlow.EXPORT, RAW_ROW).state_code() == BrazilianState("CE")
 
 
 def test_collect_posts_query_and_parses_rows_through_injected_transport():

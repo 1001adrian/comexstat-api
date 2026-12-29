@@ -8,7 +8,7 @@ Development, Industry, Trade and Services (MDIC).
 > AI assistance and reviewed by Adrian. It has no clients and is not running in
 > production. Commit dates are real; the project grows in small daily steps.
 
-## What exists today (day 1)
+## What exists today (day 2)
 
 - FastAPI application with structured JSON request logs (request id, method, path,
   status, duration).
@@ -31,14 +31,17 @@ Development, Industry, Trade and Services (MDIC).
   ```
 
   Verified live on 2026-12-28 against the MDIC API (120 honey-export rows for
-  2026-09). The API returns country and state as Portuguese labels, not codes, so
-  mapping labels to ISO alpha-3 country codes and UF abbreviations is the next step
-  before rows can be upserted.
+  2026-09). The API returns country and state as Portuguese labels, not codes.
+  Since 2026-12-29 the collector resolves every state label to its UF (or
+  Comexstat special) code using the official `/tables/uf` label table, and fails
+  loudly on an unknown label instead of guessing; the dry-run sample shows the
+  resolved `state_code`. Mapping country labels to ISO alpha-3 codes is the next
+  step before rows can be upserted.
 - Pytest suite and GitHub Actions CI running ruff + tests on every push.
 
 ## Roadmap
 
-1. Collector persistence: country/state label mapping, upsert into `trade_records`
+1. Collector persistence: country label mapping, upsert into `trade_records`
    and scheduled runs.
 2. Aggregation endpoints (by NCM, country, state and period).
 3. Rate limiting on the authentication endpoints.

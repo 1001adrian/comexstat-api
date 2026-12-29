@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
-from app.domain import DomainError, NcmCode, TradeFlow, YearMonth
+from app.domain import BrazilianState, DomainError, NcmCode, TradeFlow, YearMonth
 
 DEFAULT_BASE_URL = "https://api-comexstat.mdic.gov.br"
 Transport = Callable[[str, dict], dict]
@@ -56,6 +56,54 @@ def parse_period(label: str) -> YearMonth:
         raise DomainError("period must use YYYY-MM format") from error
 
 
+STATE_LABELS = {
+    "Acre": "AC",
+    "Alagoas": "AL",
+    "Amapá": "AP",
+    "Amazonas": "AM",
+    "Bahia": "BA",
+    "Ceará": "CE",
+    "Consumo de Bordo": "CB",
+    "Distrito Federal": "DF",
+    "Espírito Santo": "ES",
+    "Estados Diversos - Café": "ED",
+    "Exterior": "EX",
+    "Goiás": "GO",
+    "Maranhão": "MA",
+    "Mato Grosso": "MT",
+    "Mato Grosso do Sul": "MS",
+    "Mercadoria Nacionalizada": "MN",
+    "Minas Gerais": "MG",
+    "Não Declarada": "ND",
+    "Paraná": "PR",
+    "Paraíba": "PB",
+    "Pará": "PA",
+    "Pernambuco": "PE",
+    "Piauí": "PI",
+    "Reexportação": "RE",
+    "Rio Grande do Norte": "RN",
+    "Rio Grande do Sul": "RS",
+    "Rio de Janeiro": "RJ",
+    "Rondônia": "RO",
+    "Roraima": "RR",
+    "Santa Catarina": "SC",
+    "Sergipe": "SE",
+    "São Paulo": "SP",
+    "Tocantins": "TO",
+    "Zona Não Declarada": "ZN",
+}
+STATE_CODES_BY_LABEL = {
+    " ".join(label.casefold().split()): code for label, code in STATE_LABELS.items()
+}
+
+
+def state_code_for_label(label: str) -> BrazilianState:
+    code = STATE_CODES_BY_LABEL.get(" ".join(label.casefold().split()))
+    if code is None:
+        raise ComexstatError(f"unknown Comexstat state label: {label!r}")
+    return BrazilianState(code)
+
+
 @dataclass(frozen=True)
 class CollectedRow:
     flow: TradeFlow
@@ -66,10 +114,13 @@ class CollectedRow:
     fob_value_usd_cents: int
     net_weight_kg: int
 
+    def state_code(self) -> BrazilianState:
+        return state_code_for_label(self.state_label)
+
 
 def parse_row(flow: TradeFlow, raw: dict) -> CollectedRow:
     try:
-        return CollectedRow(
+        row = CollectedRow(
             flow=flow,
             period=YearMonth(int(raw["year"]), int(raw["monthNumber"])),
             ncm_code=NcmCode(str(raw["coNcm"])),
@@ -80,6 +131,8 @@ def parse_row(flow: TradeFlow, raw: dict) -> CollectedRow:
         )
     except (KeyError, TypeError, ValueError, InvalidOperation) as error:
         raise ComexstatError(f"unexpected Comexstat row shape: {sorted(raw)}") from error
+    row.state_code()
+    return row
 
 
 def usd_cents(value: object) -> int:

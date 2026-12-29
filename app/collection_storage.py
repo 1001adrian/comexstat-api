@@ -12,7 +12,6 @@ from app.models import TradeRecordRow, UserRecord
 class StorageResult:
     deleted: int
     inserted: int
-    aggregated_duplicates: int
     skipped_empty_response: bool
 
 
@@ -34,43 +33,42 @@ def store_collection(
     rows: list[CollectedRow],
     writer_email: EmailAddress,
 ) -> StorageResult:
-    aggregated = aggregate_rows(query, rows)
+    validated = validated_rows(query, rows)
     with database.session() as session:
         author_id = writer_id(session, writer_email)
-        if not aggregated:
-            return StorageResult(0, 0, 0, skipped_empty_response=True)
+        if not validated:
+            return StorageResult(0, 0, skipped_empty_response=True)
         deleted = session.execute(delete(TradeRecordRow).where(*slice_conditions(query)))
         session.add_all(
             record_row(query, dimensions, amounts, author_id)
-            for dimensions, amounts in aggregated.items()
+            for dimensions, amounts in validated.items()
         )
         session.commit()
     return StorageResult(
         deleted=deleted.rowcount,
-        inserted=len(aggregated),
-        aggregated_duplicates=len(rows) - len(aggregated),
+        inserted=len(validated),
         skipped_empty_response=False,
     )
 
 
-def aggregate_rows(
+def validated_rows(
     query: CollectionQuery, rows: list[CollectedRow]
 ) -> dict[tuple, tuple[int, int]]:
-    aggregated: dict[tuple, tuple[int, int]] = {}
+    validated: dict[tuple, tuple[int, int]] = {}
     for row in rows:
         dimensions = dimensions_of(query, row)
-        fob_cents, weight_kg = aggregated.get(dimensions, (0, 0))
-        totals = (fob_cents + row.fob_value_usd_cents, weight_kg + row.net_weight_kg)
-        NonNegativeAmount(totals[0], "fob_value_usd_cents")
-        NonNegativeAmount(totals[1], "net_weight_kg")
-        aggregated[dimensions] = totals
-    return aggregated
+        if dimensions in validated:
+            raise DomainError(
+                "duplicate collected row key in one response; aborting instead of summing"
+            )
+        validated[dimensions] = (row.fob_value_usd_cents, row.net_weight_kg)
+    return validated
 
 
 def dimensions_of(query: CollectionQuery, row: CollectedRow) -> tuple:
-    if row.flow != query.flow or not within(query, row):
+    if row.flow != query.flow or row.period != query.start:
         raise DomainError("collected row falls outside the requested collection slice")
-    if query.ncm_codes and row.ncm_code not in query.ncm_codes:
+    if row.ncm_code not in query.ncm_codes:
         raise DomainError("collected row falls outside the requested collection slice")
     NonNegativeAmount(row.fob_value_usd_cents, "fob_value_usd_cents")
     NonNegativeAmount(row.net_weight_kg, "net_weight_kg")
@@ -83,26 +81,13 @@ def dimensions_of(query: CollectionQuery, row: CollectedRow) -> tuple:
     )
 
 
-def within(query: CollectionQuery, row: CollectedRow) -> bool:
-    return period_index(query.start) <= period_index(row.period) <= period_index(query.end)
-
-
-def period_index(period) -> int:
-    return period.year * 12 + period.month
-
-
 def slice_conditions(query: CollectionQuery) -> list:
-    month_index = TradeRecordRow.year * 12 + TradeRecordRow.month
-    conditions = [
+    return [
         TradeRecordRow.flow == query.flow.value,
-        month_index >= period_index(query.start),
-        month_index <= period_index(query.end),
+        TradeRecordRow.year == query.start.year,
+        TradeRecordRow.month == query.start.month,
+        TradeRecordRow.ncm_code == str(query.ncm_codes[0]),
     ]
-    if query.ncm_codes:
-        conditions.append(
-            TradeRecordRow.ncm_code.in_([str(code) for code in query.ncm_codes])
-        )
-    return conditions
 
 
 def record_row(query, dimensions, amounts, author_id: int) -> TradeRecordRow:

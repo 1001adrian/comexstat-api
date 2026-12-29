@@ -2,6 +2,7 @@ import json
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 import app.collect as collect_cli
 from app.collection_storage import store_collection
@@ -106,20 +107,56 @@ def test_empty_response_never_deletes_stored_rows(database_url):
     database.dispose()
 
 
-def test_duplicate_dimension_keys_are_aggregated_instead_of_colliding(database_url):
+def test_partial_month_response_cannot_delete_the_other_month(database_url):
     database = seed(database_url)
-    rows = [collected(fob=100_00, kg=10), collected(fob=250_00, kg=25)]
-    result = store_collection(database, QUERY, rows, WRITER)
-    assert (result.inserted, result.aggregated_duplicates) == (1, 1)
-    with database.session() as session:
-        row = session.scalar(
-            select(TradeRecordRow).where(
-                TradeRecordRow.flow == "export",
-                TradeRecordRow.month == 9,
-                TradeRecordRow.ncm_code == "04090000",
-            )
+    before = snapshot(database)
+    with pytest.raises(DomainError):
+        query = CollectionQuery(
+            flow=TradeFlow.EXPORT,
+            start=YearMonth(2026, 8),
+            end=YearMonth(2026, 9),
+            ncm_codes=(NcmCode("04090000"),),
         )
-        assert (row.fob_value_usd_cents, row.net_weight_kg) == (350_00, 35)
+        store_collection(database, query, [collected(fob=500_00)], WRITER)
+    assert snapshot(database) == before
+    database.dispose()
+
+
+def test_partial_ncm_response_cannot_delete_the_other_ncm(database_url):
+    database = seed(database_url)
+    before = snapshot(database)
+    with pytest.raises(DomainError):
+        query = CollectionQuery(
+            flow=TradeFlow.EXPORT,
+            start=YearMonth(2026, 9),
+            end=YearMonth(2026, 9),
+            ncm_codes=(NcmCode("04090000"), NcmCode("09011110")),
+        )
+        store_collection(database, query, [collected(fob=500_00)], WRITER)
+    assert snapshot(database) == before
+    database.dispose()
+
+
+def test_duplicate_dimension_keys_abort_instead_of_summing(database_url):
+    database = seed(database_url)
+    before = snapshot(database)
+    rows = [collected(fob=100_00, kg=10), collected(fob=250_00, kg=25)]
+    with pytest.raises(DomainError, match="duplicate collected row key"):
+        store_collection(database, QUERY, rows, WRITER)
+    assert snapshot(database) == before
+    database.dispose()
+
+
+def test_alpha3_collision_aborts_instead_of_summing(database_url):
+    database = seed(database_url)
+    before = snapshot(database)
+    rows = [
+        collected(country_label="Estados Unidos"),
+        collected(country_label="Porto Rico"),
+    ]
+    with pytest.raises(DomainError, match="duplicate collected row key"):
+        store_collection(database, QUERY, rows, WRITER)
+    assert snapshot(database) == before
     database.dispose()
 
 
@@ -153,15 +190,6 @@ def test_writer_must_exist_and_have_write_permission(database_url):
     database.dispose()
 
 
-def test_without_ncm_filter_the_slice_covers_every_ncm_of_the_period(database_url):
-    database = seed(database_url)
-    query = CollectionQuery(TradeFlow.EXPORT, YearMonth(2026, 9), YearMonth(2026, 9))
-    result = store_collection(database, query, [collected(fob=700_00)], WRITER)
-    assert result.deleted == 3
-    assert ("export", 9, "09011110", "USA", "CE", 5) not in snapshot(database)
-    database.dispose()
-
-
 class FakeClient:
     def collect(self, query):
         return [collected(fob=900_00)]
@@ -184,4 +212,36 @@ def test_cli_dry_run_writes_nothing_and_write_replaces_the_slice(
     summary = json.loads(capsys.readouterr().out)
     assert (summary["dry_run"], summary["deleted"], summary["inserted"]) == (False, 2, 1)
     assert ("export", 9, "04090000", "USA", "CE", 900_00) in snapshot(database)
+    database.dispose()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--flow", "export", "--from", "2026-08", "--to", "2026-09", "--ncm", "04090000"],
+        ["--flow", "export", "--from", "2026-09", "--to", "2026-09"],
+        ["--flow", "export", "--from", "2026-09", "--to", "2026-09",
+         "--ncm", "04090000", "--ncm", "09011110"],
+    ],
+)
+def test_cli_requires_exactly_one_month_and_one_ncm(arguments):
+    with pytest.raises(SystemExit):
+        collect_cli.main(arguments)
+
+
+def test_cli_reports_integrity_error_without_traceback(database_url, monkeypatch, capsys):
+    database = seed(database_url)
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setattr(collect_cli, "ComexstatClient", FakeClient)
+
+    def conflicting_store(*args):
+        raise IntegrityError("insert", {}, Exception("duplicate key"))
+
+    monkeypatch.setattr(collect_cli, "store_collection", conflicting_store)
+    arguments = ["--flow", "export", "--from", "2026-09", "--to", "2026-09",
+                 "--ncm", "04090000", "--write", "--writer-email", str(WRITER)]
+    assert collect_cli.main(arguments) == 1
+    captured = capsys.readouterr()
+    assert "collection failed" in captured.err
+    assert "Traceback" not in captured.err
     database.dispose()

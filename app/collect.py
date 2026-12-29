@@ -3,6 +3,8 @@ import json
 import sys
 from dataclasses import asdict
 
+from sqlalchemy.exc import IntegrityError
+
 from app.collection_storage import require_writer, store_collection
 from app.comexstat import CollectionQuery, ComexstatClient, ComexstatError, parse_period
 from app.config import database_url_from_environment
@@ -13,15 +15,16 @@ from app.domain import DomainError, EmailAddress, NcmCode, TradeFlow
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.collect",
-        description="Collect trade rows from the Comexstat API. Dry-run by default: "
-        "rows are fetched, parsed and summarized, nothing is written. With --write, "
-        "the collected slice replaces the stored one in a single transaction; an "
-        "empty response never deletes stored rows.",
+        description="Collect trade rows from the Comexstat API for exactly one month "
+        "and one NCM code per execution; loop in the scheduler for more. Dry-run by "
+        "default: rows are fetched, parsed and summarized, nothing is written. With "
+        "--write, the collected slice replaces the stored one in a single "
+        "transaction; an empty response never deletes stored rows.",
     )
     parser.add_argument("--flow", choices=[flow.value for flow in TradeFlow], required=True)
     parser.add_argument("--from", dest="start", required=True, metavar="YYYY-MM")
     parser.add_argument("--to", dest="end", required=True, metavar="YYYY-MM")
-    parser.add_argument("--ncm", action="append", default=[], metavar="CODE")
+    parser.add_argument("--ncm", action="append", required=True, metavar="CODE")
     parser.add_argument("--sample", type=int, default=3)
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--writer-email", metavar="EMAIL")
@@ -33,14 +36,21 @@ def main(arguments: list[str]) -> int:
     options = parser.parse_args(arguments)
     if options.write and not options.writer_email:
         parser.error("--write requires --writer-email")
-    database = Database(database_url_from_environment()) if options.write else None
+    if len(options.ncm) != 1:
+        parser.error("exactly one --ncm is required; run one NCM per execution")
+    database = None
     try:
+        start = parse_period(options.start)
+        end = parse_period(options.end)
+        if start != end:
+            parser.error("--from must equal --to; run one month per execution")
         query = CollectionQuery(
             flow=TradeFlow(options.flow),
-            start=parse_period(options.start),
-            end=parse_period(options.end),
+            start=start,
+            end=end,
             ncm_codes=tuple(NcmCode(code) for code in options.ncm),
         )
+        database = Database(database_url_from_environment()) if options.write else None
         writer_email = EmailAddress(options.writer_email) if options.write else None
         if database is not None:
             require_writer(database, writer_email)
@@ -55,10 +65,16 @@ def main(arguments: list[str]) -> int:
             result = store_collection(database, query, rows, writer_email)
             summary["deleted"] = result.deleted
             summary["inserted"] = result.inserted
-            summary["aggregated_duplicates"] = result.aggregated_duplicates
             summary["skipped_empty_response"] = result.skipped_empty_response
     except (DomainError, ComexstatError) as error:
         print(f"collection failed: {error}", file=sys.stderr)
+        return 1
+    except IntegrityError:
+        print(
+            "collection failed: stored data conflicts with the collected slice; "
+            "nothing was written",
+            file=sys.stderr,
+        )
         return 1
     finally:
         if database is not None:

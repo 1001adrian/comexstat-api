@@ -61,13 +61,13 @@ def test_query_payload_requests_monthly_ncm_country_state_rows():
     query = CollectionQuery(
         flow=TradeFlow.EXPORT,
         start=YearMonth(2026, 9),
-        end=YearMonth(2026, 10),
+        end=YearMonth(2026, 9),
         ncm_codes=(NcmCode("04090000"),),
     )
     assert query.payload() == {
         "flow": "export",
         "monthDetail": True,
-        "period": {"from": "2026-09", "to": "2026-10"},
+        "period": {"from": "2026-09", "to": "2026-09"},
         "filters": [{"filter": "ncm", "values": ["04090000"]}],
         "details": ["ncm", "country", "state"],
         "metrics": ["metricFOB", "metricKG"],
@@ -76,7 +76,22 @@ def test_query_payload_requests_monthly_ncm_country_state_rows():
 
 def test_query_rejects_reversed_period():
     with pytest.raises(DomainError):
-        CollectionQuery(TradeFlow.IMPORT, YearMonth(2026, 10), YearMonth(2026, 9))
+        CollectionQuery(
+            TradeFlow.IMPORT, YearMonth(2026, 10), YearMonth(2026, 9), (NcmCode("04090000"),)
+        )
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "ncm_codes"),
+    [
+        (YearMonth(2026, 8), YearMonth(2026, 9), (NcmCode("04090000"),)),
+        (YearMonth(2026, 9), YearMonth(2026, 9), ()),
+        (YearMonth(2026, 9), YearMonth(2026, 9), (NcmCode("04090000"), NcmCode("09011110"))),
+    ],
+)
+def test_query_requires_exactly_one_month_and_one_ncm(start, end, ncm_codes):
+    with pytest.raises(DomainError):
+        CollectionQuery(TradeFlow.EXPORT, start, end, ncm_codes)
 
 
 def test_parse_period_requires_year_month_format():
@@ -151,7 +166,9 @@ def test_collect_posts_query_and_parses_rows_through_injected_transport():
         transport=transport,
         get_transport=fake_get_transport(get_calls),
     )
-    query = CollectionQuery(TradeFlow.EXPORT, YearMonth(2026, 9), YearMonth(2026, 9))
+    query = CollectionQuery(
+        TradeFlow.EXPORT, YearMonth(2026, 9), YearMonth(2026, 9), (NcmCode("04090000"),)
+    )
     rows = client.collect(query)
     assert calls == [("https://example.test/general?language=pt", query.payload())]
     assert get_calls == [
@@ -173,7 +190,9 @@ def test_collect_posts_query_and_parses_rows_through_injected_transport():
 )
 def test_collect_rejects_malformed_responses(response):
     client = ComexstatClient(transport=lambda url, payload: response)
-    query = CollectionQuery(TradeFlow.IMPORT, YearMonth(2026, 9), YearMonth(2026, 9))
+    query = CollectionQuery(
+        TradeFlow.IMPORT, YearMonth(2026, 9), YearMonth(2026, 9), (NcmCode("04090000"),)
+    )
     with pytest.raises(ComexstatError):
         client.collect(query)
 
@@ -192,10 +211,25 @@ def test_country_ids_by_label_normalizes_labels():
         {"data": {}},
         {"data": {"list": [{"id": "249"}]}},
         {"data": {"list": ["not-an-entry"]}},
+        {"data": {"list": [{"id": "249/../105", "text": "Estados Unidos"}]}},
+        {"data": {"list": [{"id": "249?language=en", "text": "Estados Unidos"}]}},
     ],
 )
 def test_country_ids_by_label_rejects_malformed_table(response):
     with pytest.raises(ComexstatError):
+        country_ids_by_label(response)
+
+
+def test_country_ids_by_label_aborts_on_duplicate_label():
+    response = {
+        "data": {
+            "list": [
+                {"id": "249", "text": "Estados Unidos"},
+                {"id": "105", "text": "  estados   UNIDOS "},
+            ]
+        }
+    }
+    with pytest.raises(ComexstatError, match="repeats the country label"):
         country_ids_by_label(response)
 
 
@@ -212,6 +246,12 @@ def test_country_code_from_detail_rejects_missing_or_invalid_code(response):
         country_code_from_detail(response)
 
 
+def test_special_country_without_alpha3_aborts_instead_of_inventing_a_code():
+    response = {"data": {"id": "994", "country": "A Designar", "coPaisIsoa3": None}}
+    with pytest.raises(ComexstatError, match="no ISO alpha-3 code"):
+        country_code_from_detail(response)
+
+
 def test_collect_rejects_unknown_country_label_instead_of_guessing():
     def transport(url, payload):
         return {"success": True, "data": {"list": [{**RAW_ROW, "country": "Nárnia"}]}}
@@ -219,7 +259,9 @@ def test_collect_rejects_unknown_country_label_instead_of_guessing():
     client = ComexstatClient(
         transport=transport, get_transport=fake_get_transport([])
     )
-    query = CollectionQuery(TradeFlow.EXPORT, YearMonth(2026, 9), YearMonth(2026, 9))
+    query = CollectionQuery(
+        TradeFlow.EXPORT, YearMonth(2026, 9), YearMonth(2026, 9), (NcmCode("04090000"),)
+    )
     with pytest.raises(ComexstatError, match="unknown Comexstat country label"):
         client.collect(query)
 
@@ -233,7 +275,9 @@ def test_collect_caches_country_table_and_codes_across_calls():
     client = ComexstatClient(
         transport=transport, get_transport=fake_get_transport(get_calls)
     )
-    query = CollectionQuery(TradeFlow.EXPORT, YearMonth(2026, 9), YearMonth(2026, 9))
+    query = CollectionQuery(
+        TradeFlow.EXPORT, YearMonth(2026, 9), YearMonth(2026, 9), (NcmCode("04090000"),)
+    )
     client.collect(query)
     client.collect(query)
     assert len(get_calls) == 2

@@ -23,8 +23,11 @@ Development, Industry, Trade and Services (MDIC).
 - `GET /health` reporting database reachability.
 - Comexstat collector foundation: a standard-library HTTP client for the official
   `POST /general` query (monthly rows detailed by NCM, country and state, FOB and
-  net-kg metrics) with typed parsing into domain value objects. The CLI is dry-run
-  only for now — it fetches, parses and summarizes rows without writing anything:
+  net-kg metrics) with typed parsing into domain value objects. Each execution
+  covers exactly one month (`--from` must equal `--to`) and exactly one NCM code
+  (`--ncm` is required, once); collecting more means looping in the scheduler.
+  The CLI is dry-run by default — it fetches, parses and summarizes rows without
+  writing anything:
 
   ```bash
   .venv/bin/python -m app.collect --flow export --from 2026-09 --to 2026-09 --ncm 04090000
@@ -40,15 +43,25 @@ Development, Industry, Trade and Services (MDIC).
   official `/tables/countries` table and each country's `coPaisIsoa3` detail
   (cached per client, unknown labels fail loudly instead of being guessed);
   verified live again on the same 120 honey-export rows, all countries
-  resolved.
+  resolved. A special entry without an alpha-3 code (such as an
+  "a designar" bucket) aborts the collection instead of getting an invented
+  code, a repeated label in the official table aborts it too, and the country
+  id is validated as digits only before it goes into a URL.
 - Collector persistence: `--write --writer-email <email>` stores the collected
-  slice in `trade_records`, replacing the whole slice (flow + period range +
-  NCM filter when given) in a single transaction, so rows removed by an MDIC
+  slice in `trade_records`, replacing the whole slice (flow + the single month
+  + the single NCM code) in a single transaction, so rows removed by an MDIC
   revision disappear instead of lingering. An empty response never deletes
-  stored rows, duplicate dimension keys in one response are aggregated by
-  summing FOB and weight, and a row outside the requested slice aborts the
-  write before any delete. Writing requires an existing user with write
-  permission, the same rule as the HTTP API; dry-run stays the default.
+  stored rows, and because an execution covers one month and one NCM, a partial
+  response cannot delete another month or NCM either. A duplicate dimension key
+  in one response aborts the write before any delete instead of being summed —
+  the query already groups by NCM, country and state, so a repetition (including
+  two country labels resolving to the same alpha-3) signals something wrong and
+  summing would hide it. A row outside the requested slice also aborts before
+  any delete. The collector owns its slice: there is no origin column, so
+  recollecting a slice also deletes records created through `POST /trade-records`
+  inside that same slice; the POST stays for manual entry outside collected
+  slices. Writing requires an existing user with write permission, the same
+  rule as the HTTP API; dry-run stays the default.
   Verified live on 2026-12-29: the 120 honey-export rows were stored,
   recollecting the same slice deleted 120 and inserted 120 with no
   duplicates, and an empty query left the 120 stored rows untouched.
@@ -129,6 +142,23 @@ migrations.
   removed. The delete and the inserts share one transaction, so a failed
   write leaves the previous slice intact. An empty response is treated as a
   suspect answer, not as proof the slice became empty, and deletes nothing.
+- One execution covers exactly one month and one NCM code, because the
+  empty-response guard only protects the response as a whole: asking for two
+  months (or two NCM codes) and getting only one back would delete the other
+  as if a revision had removed it. Forcing the smallest slice makes the guard
+  protect every slice, and the scheduler loops over months and NCM codes.
+- A duplicate dimension key in one response aborts instead of being summed,
+  because the query already groups by NCM, country and state: a repetition —
+  including two country labels resolving to the same alpha-3 — means the data
+  is not what the query promised, and a silently summed total would be wrong
+  without any warning.
+- The collector owns its slice. Records carry no origin column, so recollecting
+  a slice deletes `POST /trade-records` entries inside it too; that is accepted
+  and documented for this study project instead of removing the POST, which
+  still serves manual entry outside collected slices.
+- Special country entries without an ISO alpha-3 code abort the collection:
+  inventing a code would corrupt totals just as silently as summing a
+  duplicate, so the slice fails loudly and a human decides.
 - The collector writes as an existing user with write permission instead of
   bypassing the access model with a system account, keeping one rule for who
   may write trade records.

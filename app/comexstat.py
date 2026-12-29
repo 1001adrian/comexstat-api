@@ -33,13 +33,17 @@ class CollectionQuery:
     def __post_init__(self) -> None:
         if (self.start.year, self.start.month) > (self.end.year, self.end.month):
             raise DomainError("collection period start must not be after its end")
+        if self.start != self.end:
+            raise DomainError(
+                "collection must cover exactly one month; run one month per execution"
+            )
+        if len(self.ncm_codes) != 1:
+            raise DomainError(
+                "collection must cover exactly one NCM code; run one NCM per execution"
+            )
 
     def payload(self) -> dict:
-        filters = []
-        if self.ncm_codes:
-            filters.append(
-                {"filter": "ncm", "values": [str(code) for code in self.ncm_codes]}
-            )
+        filters = [{"filter": "ncm", "values": [str(code) for code in self.ncm_codes]}]
         return {
             "flow": self.flow.value,
             "monthDetail": True,
@@ -125,7 +129,17 @@ def country_ids_by_label(response: dict) -> dict[str, str]:
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get("id") or not entry.get("text"):
             raise ComexstatError("Comexstat country table has an unexpected entry shape")
-        ids[normalized_label(str(entry["text"]))] = str(entry["id"])
+        country_id = str(entry["id"])
+        if not country_id.isascii() or not country_id.isdigit():
+            raise ComexstatError(
+                f"Comexstat country table has a non-numeric country id: {country_id!r}"
+            )
+        label = normalized_label(str(entry["text"]))
+        if label in ids:
+            raise ComexstatError(
+                f"Comexstat country table repeats the country label: {entry['text']!r}"
+            )
+        ids[label] = country_id
     return ids
 
 

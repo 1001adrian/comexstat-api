@@ -85,6 +85,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["x-request-id"] = request_id
         for name, value in SECURITY_HEADERS.items():
             response.headers[name] = value
+        if request.url.path in ("/docs", "/redoc"):
+            del response.headers["content-security-policy"]
         if request.url.path.startswith("/auth/"):
             response.headers["cache-control"] = "no-store"
         logger.log(

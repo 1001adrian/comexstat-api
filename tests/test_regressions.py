@@ -145,6 +145,14 @@ def test_security_headers_and_request_id_allowlist(client):
     assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
 
 
+@pytest.mark.parametrize("path", ["/docs", "/redoc"])
+def test_api_docs_pages_are_not_blocked_by_the_csp(client, path):
+    response = client.get(path)
+    assert response.status_code == 200
+    assert "content-security-policy" not in response.headers
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+
 def test_auth_responses_are_not_stored_by_caches(client):
     response = client.post(
         "/auth/login", json={"email": "nobody@example.com", "password": "whatever-pass"}

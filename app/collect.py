@@ -3,26 +3,37 @@ import json
 import sys
 from dataclasses import asdict
 
+from app.collection_storage import require_writer, store_collection
 from app.comexstat import CollectionQuery, ComexstatClient, ComexstatError, parse_period
-from app.domain import DomainError, NcmCode, TradeFlow
+from app.config import database_url_from_environment
+from app.database import Database
+from app.domain import DomainError, EmailAddress, NcmCode, TradeFlow
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.collect",
-        description="Collect trade rows from the Comexstat API. Dry-run only for now: "
-        "rows are fetched, parsed and summarized, nothing is written to the database.",
+        description="Collect trade rows from the Comexstat API. Dry-run by default: "
+        "rows are fetched, parsed and summarized, nothing is written. With --write, "
+        "the collected slice replaces the stored one in a single transaction; an "
+        "empty response never deletes stored rows.",
     )
     parser.add_argument("--flow", choices=[flow.value for flow in TradeFlow], required=True)
     parser.add_argument("--from", dest="start", required=True, metavar="YYYY-MM")
     parser.add_argument("--to", dest="end", required=True, metavar="YYYY-MM")
     parser.add_argument("--ncm", action="append", default=[], metavar="CODE")
     parser.add_argument("--sample", type=int, default=3)
+    parser.add_argument("--write", action="store_true")
+    parser.add_argument("--writer-email", metavar="EMAIL")
     return parser
 
 
 def main(arguments: list[str]) -> int:
-    options = build_parser().parse_args(arguments)
+    parser = build_parser()
+    options = parser.parse_args(arguments)
+    if options.write and not options.writer_email:
+        parser.error("--write requires --writer-email")
+    database = Database(database_url_from_environment()) if options.write else None
     try:
         query = CollectionQuery(
             flow=TradeFlow(options.flow),
@@ -30,16 +41,28 @@ def main(arguments: list[str]) -> int:
             end=parse_period(options.end),
             ncm_codes=tuple(NcmCode(code) for code in options.ncm),
         )
+        writer_email = EmailAddress(options.writer_email) if options.write else None
+        if database is not None:
+            require_writer(database, writer_email)
         rows = ComexstatClient().collect(query)
+        summary = {
+            "dry_run": not options.write,
+            "flow": query.flow.value,
+            "rows": len(rows),
+            "sample": [serializable(row) for row in rows[: max(options.sample, 0)]],
+        }
+        if database is not None:
+            result = store_collection(database, query, rows, writer_email)
+            summary["deleted"] = result.deleted
+            summary["inserted"] = result.inserted
+            summary["aggregated_duplicates"] = result.aggregated_duplicates
+            summary["skipped_empty_response"] = result.skipped_empty_response
     except (DomainError, ComexstatError) as error:
         print(f"collection failed: {error}", file=sys.stderr)
         return 1
-    summary = {
-        "dry_run": True,
-        "flow": query.flow.value,
-        "rows": len(rows),
-        "sample": [serializable(row) for row in rows[: max(options.sample, 0)]],
-    }
+    finally:
+        if database is not None:
+            database.dispose()
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
 

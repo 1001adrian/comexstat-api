@@ -1,0 +1,187 @@
+import json
+
+import pytest
+from sqlalchemy import select
+
+import app.collect as collect_cli
+from app.collection_storage import store_collection
+from app.comexstat import CollectedRow, CollectionQuery
+from app.database import Database
+from app.domain import CountryCode, DomainError, EmailAddress, NcmCode, TradeFlow, YearMonth
+from app.models import TradeRecordRow, UserRecord
+
+WRITER = EmailAddress("writer@example.com")
+QUERY = CollectionQuery(
+    flow=TradeFlow.EXPORT,
+    start=YearMonth(2026, 9),
+    end=YearMonth(2026, 9),
+    ncm_codes=(NcmCode("04090000"),),
+)
+
+
+def collected(country="USA", state="Ceará", fob=100_00, kg=10, **overrides):
+    values = {
+        "flow": TradeFlow.EXPORT,
+        "period": YearMonth(2026, 9),
+        "ncm_code": NcmCode("04090000"),
+        "country_label": country,
+        "country_code": CountryCode(country),
+        "state_label": state,
+        "fob_value_usd_cents": fob,
+        "net_weight_kg": kg,
+    }
+    values.update(overrides)
+    return CollectedRow(**values)
+
+
+def seed(database_url, can_write=True):
+    database = Database(database_url)
+    with database.session() as session:
+        user = UserRecord(
+            email=str(WRITER), password_hash="unused", can_write=can_write
+        )
+        session.add(user)
+        session.flush()
+        author_id = user.id
+        session.add_all(
+            [
+                stored(author_id, state="CE", fob=1),
+                stored(author_id, country="DEU", state="SP", fob=2),
+                stored(author_id, month=8, fob=3),
+                stored(author_id, flow="import", fob=4),
+                stored(author_id, ncm="09011110", fob=5),
+            ]
+        )
+        session.commit()
+    return database
+
+
+def stored(author_id, flow="export", month=9, ncm="04090000", country="USA",
+           state="CE", fob=0, kg=1):
+    return TradeRecordRow(
+        flow=flow,
+        year=2026,
+        month=month,
+        ncm_code=ncm,
+        country_code=country,
+        state_code=state,
+        fob_value_usd_cents=fob,
+        net_weight_kg=kg,
+        created_by_id=author_id,
+    )
+
+
+def snapshot(database):
+    with database.session() as session:
+        rows = session.scalars(select(TradeRecordRow)).all()
+        return sorted(
+            (row.flow, row.month, row.ncm_code, row.country_code, row.state_code,
+             row.fob_value_usd_cents)
+            for row in rows
+        )
+
+
+def test_storing_replaces_the_whole_slice_and_keeps_everything_outside_it(database_url):
+    database = seed(database_url)
+    result = store_collection(
+        database, QUERY, [collected(fob=500_00)], WRITER
+    )
+    assert (result.deleted, result.inserted, result.skipped_empty_response) == (2, 1, False)
+    assert snapshot(database) == [
+        ("export", 8, "04090000", "USA", "CE", 3),
+        ("export", 9, "04090000", "USA", "CE", 500_00),
+        ("export", 9, "09011110", "USA", "CE", 5),
+        ("import", 9, "04090000", "USA", "CE", 4),
+    ]
+    database.dispose()
+
+
+def test_empty_response_never_deletes_stored_rows(database_url):
+    database = seed(database_url)
+    before = snapshot(database)
+    result = store_collection(database, QUERY, [], WRITER)
+    assert result.skipped_empty_response is True
+    assert (result.deleted, result.inserted) == (0, 0)
+    assert snapshot(database) == before
+    database.dispose()
+
+
+def test_duplicate_dimension_keys_are_aggregated_instead_of_colliding(database_url):
+    database = seed(database_url)
+    rows = [collected(fob=100_00, kg=10), collected(fob=250_00, kg=25)]
+    result = store_collection(database, QUERY, rows, WRITER)
+    assert (result.inserted, result.aggregated_duplicates) == (1, 1)
+    with database.session() as session:
+        row = session.scalar(
+            select(TradeRecordRow).where(
+                TradeRecordRow.flow == "export",
+                TradeRecordRow.month == 9,
+                TradeRecordRow.ncm_code == "04090000",
+            )
+        )
+        assert (row.fob_value_usd_cents, row.net_weight_kg) == (350_00, 35)
+    database.dispose()
+
+
+def test_row_outside_the_slice_aborts_before_any_delete(database_url):
+    database = seed(database_url)
+    before = snapshot(database)
+    rows = [collected(), collected(period=YearMonth(2026, 10))]
+    with pytest.raises(DomainError):
+        store_collection(database, QUERY, rows, WRITER)
+    assert snapshot(database) == before
+    database.dispose()
+
+
+def test_negative_amount_aborts_before_any_delete(database_url):
+    database = seed(database_url)
+    before = snapshot(database)
+    with pytest.raises(DomainError):
+        store_collection(database, QUERY, [collected(fob=-1)], WRITER)
+    assert snapshot(database) == before
+    database.dispose()
+
+
+def test_writer_must_exist_and_have_write_permission(database_url):
+    database = seed(database_url, can_write=False)
+    before = snapshot(database)
+    with pytest.raises(DomainError):
+        store_collection(database, QUERY, [collected()], WRITER)
+    with pytest.raises(DomainError):
+        store_collection(database, QUERY, [collected()], EmailAddress("ghost@example.com"))
+    assert snapshot(database) == before
+    database.dispose()
+
+
+def test_without_ncm_filter_the_slice_covers_every_ncm_of_the_period(database_url):
+    database = seed(database_url)
+    query = CollectionQuery(TradeFlow.EXPORT, YearMonth(2026, 9), YearMonth(2026, 9))
+    result = store_collection(database, query, [collected(fob=700_00)], WRITER)
+    assert result.deleted == 3
+    assert ("export", 9, "09011110", "USA", "CE", 5) not in snapshot(database)
+    database.dispose()
+
+
+class FakeClient:
+    def collect(self, query):
+        return [collected(fob=900_00)]
+
+
+def test_cli_dry_run_writes_nothing_and_write_replaces_the_slice(
+    database_url, monkeypatch, capsys
+):
+    database = seed(database_url)
+    before = snapshot(database)
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setattr(collect_cli, "ComexstatClient", FakeClient)
+    arguments = ["--flow", "export", "--from", "2026-09", "--to", "2026-09",
+                 "--ncm", "04090000"]
+    assert collect_cli.main(arguments) == 0
+    assert json.loads(capsys.readouterr().out)["dry_run"] is True
+    assert snapshot(database) == before
+    write_arguments = arguments + ["--write", "--writer-email", str(WRITER)]
+    assert collect_cli.main(write_arguments) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert (summary["dry_run"], summary["deleted"], summary["inserted"]) == (False, 2, 1)
+    assert ("export", 9, "04090000", "USA", "CE", 900_00) in snapshot(database)
+    database.dispose()

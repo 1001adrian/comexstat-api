@@ -8,7 +8,7 @@ Development, Industry, Trade and Services (MDIC).
 > AI assistance and reviewed by Adrian. It has no clients and is not running in
 > production. Commit dates are real; the project grows in small daily steps.
 
-## What exists today (day 2)
+## What exists today (day 3)
 
 - FastAPI application with structured JSON request logs (request id, method, path,
   status, duration).
@@ -40,12 +40,23 @@ Development, Industry, Trade and Services (MDIC).
   official `/tables/countries` table and each country's `coPaisIsoa3` detail
   (cached per client, unknown labels fail loudly instead of being guessed);
   verified live again on the same 120 honey-export rows, all countries
-  resolved. Upserting rows into `trade_records` is the next step.
+  resolved.
+- Collector persistence: `--write --writer-email <email>` stores the collected
+  slice in `trade_records`, replacing the whole slice (flow + period range +
+  NCM filter when given) in a single transaction, so rows removed by an MDIC
+  revision disappear instead of lingering. An empty response never deletes
+  stored rows, duplicate dimension keys in one response are aggregated by
+  summing FOB and weight, and a row outside the requested slice aborts the
+  write before any delete. Writing requires an existing user with write
+  permission, the same rule as the HTTP API; dry-run stays the default.
+  Verified live on 2026-12-29: the 120 honey-export rows were stored,
+  recollecting the same slice deleted 120 and inserted 120 with no
+  duplicates, and an empty query left the 120 stored rows untouched.
 - Pytest suite and GitHub Actions CI running ruff + tests on every push.
 
 ## Roadmap
 
-1. Collector persistence: upsert into `trade_records` and scheduled runs.
+1. Scheduled collector runs with retry on rate limits and server errors.
 2. Aggregation endpoints (by NCM, country, state and period).
 3. Rate limiting on the authentication endpoints.
 4. Public deploy with HTTPS.
@@ -113,3 +124,11 @@ migrations.
   Object Calisthenics and DDD where they fit without forcing it.
 - Money is stored as integer USD cents, never as float.
 - No comments in code; names carry the intent.
+- Collection replaces the whole slice instead of upserting row by row, because
+  the MDIC revises published months: upsert alone would keep rows a revision
+  removed. The delete and the inserts share one transaction, so a failed
+  write leaves the previous slice intact. An empty response is treated as a
+  suspect answer, not as proof the slice became empty, and deletes nothing.
+- The collector writes as an existing user with write permission instead of
+  bypassing the access model with a system account, keeping one rule for who
+  may write trade records.

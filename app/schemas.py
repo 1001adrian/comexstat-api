@@ -1,5 +1,6 @@
 from pydantic import BaseModel, EmailStr, Field
 
+from app.aggregation import AggregationDimension
 from app.domain import LARGEST_STORABLE_AMOUNT, TradeFlow
 
 MAXIMUM_PAGE_SIZE = 200
@@ -43,3 +44,24 @@ class TradeRecordRequest(BaseModel):
 
 class TradeRecordResponse(TradeRecordRequest):
     id: int
+
+
+class AggregateQuery(PageQuery):
+    group_by: AggregationDimension
+    flow: TradeFlow | None = None
+    year: int | None = None
+    month: int | None = None
+    ncm_code: str | None = None
+    country_code: str | None = None
+    state_code: str | None = None
+
+
+class AggregateResponse(BaseModel):
+    ncm_code: str | None
+    country_code: str | None
+    state_code: str | None
+    year: int | None
+    month: int | None
+    record_count: int
+    fob_value_usd_cents: int
+    net_weight_kg: int

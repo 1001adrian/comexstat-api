@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.aggregation import TradeAggregation
 from app.config import Settings
 from app.database import Database
 from app.domain import (
@@ -28,6 +29,8 @@ from app.domain import (
 from app.logging_config import configure_logging
 from app.models import TradeRecordRow, UserRecord
 from app.schemas import (
+    AggregateQuery,
+    AggregateResponse,
     LoginRequest,
     PageQuery,
     RegisterRequest,
@@ -214,5 +217,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             .offset(page.offset)
         )
         return list(session.scalars(statement))
+
+    @application.get("/trade-records/aggregates", response_model=list[AggregateResponse])
+    def aggregate_trade_records(
+        session: Annotated[Session, Depends(get_session)],
+        user: Annotated[UserRecord, Depends(current_user)],
+        query: Annotated[AggregateQuery, Query()],
+    ):
+        try:
+            aggregation = TradeAggregation(
+                dimension=query.group_by,
+                flow=query.flow,
+                year=query.year,
+                month=query.month,
+                ncm_code=NcmCode(query.ncm_code) if query.ncm_code is not None else None,
+                country_code=(
+                    CountryCode(query.country_code) if query.country_code is not None else None
+                ),
+                state_code=(
+                    BrazilianState(query.state_code) if query.state_code is not None else None
+                ),
+                limit=query.limit,
+                offset=query.offset,
+            )
+        except DomainError as error:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+        return aggregation.run(session)
 
     return application

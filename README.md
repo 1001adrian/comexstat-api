@@ -99,13 +99,27 @@ Development, Industry, Trade and Services (MDIC).
   (coffee, 2026-08) failed with the server closing the connection even
   after the built-in retries; the other slices were unaffected and the run
   exited 1 reporting the failure.
+- Aggregation endpoint: `GET /trade-records/aggregates?group_by=country`
+  groups stored records by one dimension — `ncm`, `country`, `state` or
+  `period` (year + month) — and returns, per group, the record count and the
+  summed FOB value in USD cents and net weight in kg; the grouped dimension
+  fields are filled and the other dimension fields are `null`. Optional filters
+  (`flow`, `year`, `month`, `ncm_code`, `country_code`, `state_code`) narrow
+  the groups, groups come ordered by total FOB descending with the group key
+  as tie-breaker, and `limit`/`offset` paginate with the same bounds as the
+  record list. Reading aggregates needs authentication, like the record list,
+  and read-only accounts can use it:
+
+  ```bash
+  curl -H "Authorization: Bearer <token>" \
+    "http://localhost:8000/trade-records/aggregates?group_by=country&flow=export&year=2026&month=9&ncm_code=04090000"
+  ```
 - Pytest suite and GitHub Actions CI running ruff + tests on every push.
 
 ## Roadmap
 
-1. Aggregation endpoints (by NCM, country, state and period).
-2. Rate limiting on the authentication endpoints.
-3. Public deploy with HTTPS.
+1. Rate limiting on the authentication endpoints.
+2. Public deploy with HTTPS.
 
 ## Running with Docker
 
@@ -202,6 +216,17 @@ migrations.
   changed; repeating either would only delay the loud failure. `Retry-After`
   is honored in its delta-seconds form and capped at 60s; the HTTP-date form
   falls back to exponential backoff rather than trusting clock arithmetic.
+- Aggregation is one endpoint with a closed `group_by` enum instead of four
+  near-identical endpoints: the dimension maps to fixed columns chosen in
+  code, never to a user-supplied column name, and every filter value goes
+  through the same domain value objects as a write, so a malformed filter is
+  a 422 instead of a silently empty result. Totals are computed on read in
+  PostgreSQL — `sum(bigint)` is `numeric`, converted to a Python `int`, so a
+  total stays exact even past the int64 range a single record is bounded by,
+  with no float anywhere — instead of materialized totals that could drift
+  when the collector replaces a slice. Ordering by total FOB descending with
+  the group key as tie-breaker keeps pagination stable when totals tie, and
+  there is deliberately no grand-total row mixed into the groups.
 - A batch isolates failures per slice instead of aborting on the first one,
   because the slices are independent and recollecting is idempotent: aborting
   would let one bad NCM code (or one flaky response) block every other month

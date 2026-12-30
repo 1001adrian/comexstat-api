@@ -42,11 +42,11 @@ class CollectionQuery:
             raise DomainError("collection period start must not be after its end")
         if self.start != self.end:
             raise DomainError(
-                "collection must cover exactly one month; run one month per execution"
+                "collection slice must cover exactly one month; the batch loops over months"
             )
         if len(self.ncm_codes) != 1:
             raise DomainError(
-                "collection must cover exactly one NCM code; run one NCM per execution"
+                "collection slice must cover exactly one NCM code; the batch loops over NCM codes"
             )
 
     def payload(self) -> dict:

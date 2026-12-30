@@ -2,11 +2,11 @@ import argparse
 import json
 import sys
 from dataclasses import asdict
+from functools import partial
 
-from sqlalchemy.exc import IntegrityError
-
+from app.collection_batch import CollectionBatch, SliceOutcome, run_batch
 from app.collection_storage import require_writer, store_collection
-from app.comexstat import CollectionQuery, ComexstatClient, ComexstatError, parse_period
+from app.comexstat import ComexstatClient, ComexstatError, parse_period, period_label
 from app.config import database_url_from_environment
 from app.database import Database
 from app.domain import DomainError, EmailAddress, NcmCode, TradeFlow
@@ -15,17 +15,21 @@ from app.domain import DomainError, EmailAddress, NcmCode, TradeFlow
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.collect",
-        description="Collect trade rows from the Comexstat API for exactly one month "
-        "and one NCM code per execution; loop in the scheduler for more. Dry-run by "
-        "default: rows are fetched, parsed and summarized, nothing is written. With "
-        "--write, the collected slice replaces the stored one in a single "
-        "transaction; an empty response never deletes stored rows.",
+        description="Collect trade rows from the Comexstat API over a month range "
+        "and one or more NCM codes. The run loops slice by slice, exactly one "
+        "month and one NCM code per slice, so a partial response can never "
+        "delete another slice. Dry-run by default: rows are fetched, parsed "
+        "and summarized, nothing is written. With --write, each collected "
+        "slice replaces the stored one in its own transaction; an empty "
+        "response never deletes stored rows. A failed slice does not stop "
+        "the others, but the run exits non-zero and reports every failure.",
     )
     parser.add_argument("--flow", choices=[flow.value for flow in TradeFlow], required=True)
     parser.add_argument("--from", dest="start", required=True, metavar="YYYY-MM")
     parser.add_argument("--to", dest="end", required=True, metavar="YYYY-MM")
     parser.add_argument("--ncm", action="append", required=True, metavar="CODE")
-    parser.add_argument("--sample", type=int, default=3)
+    parser.add_argument("--sample", type=int, default=0)
+    parser.add_argument("--pause-seconds", type=float, default=1.0)
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--writer-email", metavar="EMAIL")
     return parser
@@ -36,57 +40,78 @@ def main(arguments: list[str]) -> int:
     options = parser.parse_args(arguments)
     if options.write and not options.writer_email:
         parser.error("--write requires --writer-email")
-    if len(options.ncm) != 1:
-        parser.error("exactly one --ncm is required; run one NCM per execution")
     database = None
     try:
-        start = parse_period(options.start)
-        end = parse_period(options.end)
-        if start != end:
-            parser.error("--from must equal --to; run one month per execution")
-        query = CollectionQuery(
+        batch = CollectionBatch(
             flow=TradeFlow(options.flow),
-            start=start,
-            end=end,
+            start=parse_period(options.start),
+            end=parse_period(options.end),
             ncm_codes=tuple(NcmCode(code) for code in options.ncm),
         )
         database = Database(database_url_from_environment()) if options.write else None
         writer_email = EmailAddress(options.writer_email) if options.write else None
         if database is not None:
             require_writer(database, writer_email)
-        rows = ComexstatClient().collect(query)
-        summary = {
-            "dry_run": not options.write,
-            "flow": query.flow.value,
-            "rows": len(rows),
-            "sample": [serializable(row) for row in rows[: max(options.sample, 0)]],
-        }
+        store_slice = None
         if database is not None:
-            result = store_collection(database, query, rows, writer_email)
-            summary["deleted"] = result.deleted
-            summary["inserted"] = result.inserted
-            summary["skipped_empty_response"] = result.skipped_empty_response
+            store_slice = partial(store_collection, database, writer_email=writer_email)
+        outcomes = run_batch(
+            batch,
+            ComexstatClient().collect,
+            store_slice,
+            pause_seconds=options.pause_seconds,
+        )
     except (DomainError, ComexstatError) as error:
         print(f"collection failed: {error}", file=sys.stderr)
-        return 1
-    except IntegrityError:
-        print(
-            "collection failed: stored data conflicts with the collected slice; "
-            "nothing was written",
-            file=sys.stderr,
-        )
         return 1
     finally:
         if database is not None:
             database.dispose()
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
-    return 0
+    print(json.dumps(summary_of(batch, outcomes, options), ensure_ascii=False, indent=2))
+    return 0 if all(outcome.succeeded for outcome in outcomes) else 1
+
+
+def summary_of(batch: CollectionBatch, outcomes: list[SliceOutcome], options) -> dict:
+    return {
+        "dry_run": not options.write,
+        "flow": batch.flow.value,
+        "slices": [slice_summary(outcome, options) for outcome in outcomes],
+        "totals": {
+            "slices": len(outcomes),
+            "succeeded": sum(outcome.succeeded for outcome in outcomes),
+            "failed": sum(not outcome.succeeded for outcome in outcomes),
+            "rows": sum(len(outcome.rows) for outcome in outcomes),
+            "deleted": sum(
+                outcome.storage.deleted for outcome in outcomes if outcome.storage
+            ),
+            "inserted": sum(
+                outcome.storage.inserted for outcome in outcomes if outcome.storage
+            ),
+        },
+    }
+
+
+def slice_summary(outcome: SliceOutcome, options) -> dict:
+    summary = {
+        "period": period_label(outcome.query.start),
+        "ncm_code": str(outcome.query.ncm_codes[0]),
+        "rows": len(outcome.rows),
+    }
+    if outcome.storage is not None:
+        summary["deleted"] = outcome.storage.deleted
+        summary["inserted"] = outcome.storage.inserted
+        summary["skipped_empty_response"] = outcome.storage.skipped_empty_response
+    if outcome.error is not None:
+        summary["error"] = outcome.error
+    if options.sample > 0:
+        summary["sample"] = [serializable(row) for row in outcome.rows[: options.sample]]
+    return summary
 
 
 def serializable(row) -> dict:
     values = asdict(row)
     values["flow"] = row.flow.value
-    values["period"] = f"{row.period.year:04d}-{row.period.month:02d}"
+    values["period"] = period_label(row.period)
     values["ncm_code"] = str(row.ncm_code)
     values["country_code"] = str(row.country_code)
     values["state_code"] = str(row.state_code())

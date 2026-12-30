@@ -23,11 +23,11 @@ Development, Industry, Trade and Services (MDIC).
 - `GET /health` reporting database reachability.
 - Comexstat collector foundation: a standard-library HTTP client for the official
   `POST /general` query (monthly rows detailed by NCM, country and state, FOB and
-  net-kg metrics) with typed parsing into domain value objects. Each execution
-  covers exactly one month (`--from` must equal `--to`) and exactly one NCM code
-  (`--ncm` is required, once); collecting more means looping in the scheduler.
-  The CLI is dry-run by default — it fetches, parses and summarizes rows without
-  writing anything:
+  net-kg metrics) with typed parsing into domain value objects. Each slice
+  covers exactly one month and exactly one NCM code; since 2026-12-30 the CLI
+  loops over a month range (`--from` to `--to`) and repeated `--ncm` codes,
+  one slice at a time (see the batch bullet below). The CLI is dry-run by
+  default — it fetches, parses and summarizes rows without writing anything:
 
   ```bash
   .venv/bin/python -m app.collect --flow export --from 2026-09 --to 2026-09 --ncm 04090000
@@ -77,14 +77,35 @@ Development, Industry, Trade and Services (MDIC).
   this client while the gzipped response arrived whole (the same 120
   honey-export rows), so gzip is both smaller and, in practice, more
   reliable here.
+- Collector batches: one run covers a month range crossed with several NCM
+  codes, expanding into single-month, single-NCM slices collected month by
+  month, each stored in its own transaction, so the slice guards above hold
+  unchanged inside a batch. Slices run sequentially through one client (the
+  country-code cache is shared across the batch) with a polite pause between
+  them (`--pause-seconds`, 1s by default), and one run is capped at 120
+  slices — a year of ten NCM codes — so a scheduled job stays bounded and a
+  bigger backfill is split into several runs. A repeated `--ncm` code is
+  rejected before any request instead of collecting the same slice twice.
+  A failed slice (API error after retries, unknown label, duplicate key,
+  storage conflict) does not stop the others: the summary JSON reports every
+  slice and the totals, and the run exits non-zero if any slice failed, so
+  the next scheduled run retries exactly what is missing — recollecting a
+  slice is idempotent. The writer permission is checked once, before the
+  first request, so a misconfigured scheduled run fails fast instead of
+  after collecting. `--sample` is opt-in (0 by default) so scheduled batch
+  logs stay compact. Verified live on 2026-12-30 against the MDIC API in
+  dry-run: a 2-month x 2-NCM batch (honey and coffee exports, 2026-08 to
+  2026-09) collected 135, 120 and 214 rows in three slices while the fourth
+  (coffee, 2026-08) failed with the server closing the connection even
+  after the built-in retries; the other slices were unaffected and the run
+  exited 1 reporting the failure.
 - Pytest suite and GitHub Actions CI running ruff + tests on every push.
 
 ## Roadmap
 
-1. Scheduled collector runs looping over months and NCM codes.
-2. Aggregation endpoints (by NCM, country, state and period).
-3. Rate limiting on the authentication endpoints.
-4. Public deploy with HTTPS.
+1. Aggregation endpoints (by NCM, country, state and period).
+2. Rate limiting on the authentication endpoints.
+3. Public deploy with HTTPS.
 
 ## Running with Docker
 
@@ -154,11 +175,12 @@ migrations.
   removed. The delete and the inserts share one transaction, so a failed
   write leaves the previous slice intact. An empty response is treated as a
   suspect answer, not as proof the slice became empty, and deletes nothing.
-- One execution covers exactly one month and one NCM code, because the
+- One slice covers exactly one month and one NCM code, because the
   empty-response guard only protects the response as a whole: asking for two
   months (or two NCM codes) and getting only one back would delete the other
   as if a revision had removed it. Forcing the smallest slice makes the guard
-  protect every slice, and the scheduler loops over months and NCM codes.
+  protect every slice, and the batch runner loops over months and NCM codes,
+  one slice and one transaction at a time.
 - A duplicate dimension key in one response aborts instead of being summed,
   because the query already groups by NCM, country and state: a repetition —
   including two country labels resolving to the same alpha-3 — means the data
@@ -180,3 +202,11 @@ migrations.
   changed; repeating either would only delay the loud failure. `Retry-After`
   is honored in its delta-seconds form and capped at 60s; the HTTP-date form
   falls back to exponential backoff rather than trusting clock arithmetic.
+- A batch isolates failures per slice instead of aborting on the first one,
+  because the slices are independent and recollecting is idempotent: aborting
+  would let one bad NCM code (or one flaky response) block every other month
+  until a human intervenes, while continuing plus a non-zero exit lets the
+  scheduler both make progress and surface the failure. The 120-slice cap
+  and the pause between slices keep one run a bounded, polite client of the
+  MDIC API; there is deliberately no parallelism, since the bottleneck is a
+  public API with unknown rate limits, not local CPU.

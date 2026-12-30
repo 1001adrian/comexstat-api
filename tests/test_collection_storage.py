@@ -210,23 +210,113 @@ def test_cli_dry_run_writes_nothing_and_write_replaces_the_slice(
     write_arguments = arguments + ["--write", "--writer-email", str(WRITER)]
     assert collect_cli.main(write_arguments) == 0
     summary = json.loads(capsys.readouterr().out)
-    assert (summary["dry_run"], summary["deleted"], summary["inserted"]) == (False, 2, 1)
+    assert summary["dry_run"] is False
+    assert summary["slices"] == [
+        {
+            "period": "2026-09",
+            "ncm_code": "04090000",
+            "rows": 1,
+            "deleted": 2,
+            "inserted": 1,
+            "skipped_empty_response": False,
+        }
+    ]
+    assert summary["totals"] == {
+        "slices": 1,
+        "succeeded": 1,
+        "failed": 0,
+        "rows": 1,
+        "deleted": 2,
+        "inserted": 1,
+    }
     assert ("export", 9, "04090000", "USA", "CE", 900_00) in snapshot(database)
     database.dispose()
 
 
-@pytest.mark.parametrize(
-    "arguments",
-    [
-        ["--flow", "export", "--from", "2026-08", "--to", "2026-09", "--ncm", "04090000"],
-        ["--flow", "export", "--from", "2026-09", "--to", "2026-09"],
-        ["--flow", "export", "--from", "2026-09", "--to", "2026-09",
-         "--ncm", "04090000", "--ncm", "09011110"],
-    ],
-)
-def test_cli_requires_exactly_one_month_and_one_ncm(arguments):
+class SliceClient:
+    def collect(self, query):
+        return [
+            collected(
+                period=query.start,
+                ncm_code=query.ncm_codes[0],
+                fob=700_00,
+            )
+        ]
+
+
+def test_cli_loops_over_months_and_ncm_codes_slice_by_slice(
+    database_url, monkeypatch, capsys
+):
+    database = seed(database_url)
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setattr(collect_cli, "ComexstatClient", SliceClient)
+    arguments = [
+        "--flow", "export", "--from", "2026-08", "--to", "2026-09",
+        "--ncm", "04090000", "--ncm", "09011110",
+        "--pause-seconds", "0",
+        "--write", "--writer-email", str(WRITER),
+    ]
+    assert collect_cli.main(arguments) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["totals"]["slices"] == 4
+    assert summary["totals"]["failed"] == 0
+    assert summary["totals"]["inserted"] == 4
+    stored = snapshot(database)
+    for month in (8, 9):
+        for ncm in ("04090000", "09011110"):
+            assert ("export", month, ncm, "USA", "CE", 700_00) in stored
+    assert ("import", 9, "04090000", "USA", "CE", 4) in stored
+    database.dispose()
+
+
+def test_cli_failed_slice_exits_nonzero_and_keeps_the_other_slices(
+    database_url, monkeypatch, capsys
+):
+    database = seed(database_url)
+    monkeypatch.setenv("DATABASE_URL", database_url)
+
+    class FlakyClient:
+        def collect(self, query):
+            if str(query.ncm_codes[0]) == "09011110":
+                raise collect_cli.ComexstatError("Comexstat request failed: HTTP 503")
+            return SliceClient().collect(query)
+
+    monkeypatch.setattr(collect_cli, "ComexstatClient", FlakyClient)
+    arguments = [
+        "--flow", "export", "--from", "2026-09", "--to", "2026-09",
+        "--ncm", "04090000", "--ncm", "09011110",
+        "--pause-seconds", "0",
+        "--write", "--writer-email", str(WRITER),
+    ]
+    assert collect_cli.main(arguments) == 1
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["totals"]["succeeded"] == 1
+    assert summary["totals"]["failed"] == 1
+    assert "HTTP 503" in summary["slices"][1]["error"]
+    stored = snapshot(database)
+    assert ("export", 9, "04090000", "USA", "CE", 700_00) in stored
+    assert ("export", 9, "09011110", "USA", "CE", 5) in stored
+    database.dispose()
+
+
+def test_cli_requires_at_least_one_ncm():
     with pytest.raises(SystemExit):
-        collect_cli.main(arguments)
+        collect_cli.main(
+            ["--flow", "export", "--from", "2026-09", "--to", "2026-09"]
+        )
+
+
+def test_cli_rejects_duplicate_ncm_before_collecting(monkeypatch, capsys):
+    def forbidden_client():
+        raise AssertionError("client must not be created for an invalid batch")
+
+    monkeypatch.setattr(collect_cli, "ComexstatClient", forbidden_client)
+    arguments = [
+        "--flow", "export", "--from", "2026-09", "--to", "2026-09",
+        "--ncm", "04090000", "--ncm", "04090000",
+    ]
+    assert collect_cli.main(arguments) == 1
+    assert "repeats an NCM" in capsys.readouterr().err
 
 
 def test_cli_reports_integrity_error_without_traceback(database_url, monkeypatch, capsys):
@@ -234,7 +324,7 @@ def test_cli_reports_integrity_error_without_traceback(database_url, monkeypatch
     monkeypatch.setenv("DATABASE_URL", database_url)
     monkeypatch.setattr(collect_cli, "ComexstatClient", FakeClient)
 
-    def conflicting_store(*args):
+    def conflicting_store(*args, **kwargs):
         raise IntegrityError("insert", {}, Exception("duplicate key"))
 
     monkeypatch.setattr(collect_cli, "store_collection", conflicting_store)
@@ -242,6 +332,7 @@ def test_cli_reports_integrity_error_without_traceback(database_url, monkeypatch
                  "--ncm", "04090000", "--write", "--writer-email", str(WRITER)]
     assert collect_cli.main(arguments) == 1
     captured = capsys.readouterr()
-    assert "collection failed" in captured.err
+    summary = json.loads(captured.out)
+    assert "nothing was written" in summary["slices"][0]["error"]
     assert "Traceback" not in captured.err
     database.dispose()

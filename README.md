@@ -138,6 +138,17 @@ Development, Industry, Trade and Services (MDIC).
   curl -H "Authorization: Bearer <token>" \
     "http://localhost:8000/trade-records/aggregates?group_by=country&flow=export&year=2026&month=9&ncm_code=04090000"
   ```
+- Deploy-ready container (added 2026-12-31): uvicorn listens on the `PORT`
+  environment variable when the hosting platform injects one (8000 by
+  default, so Docker Compose is unchanged), and a provider-style
+  `DATABASE_URL` (`postgres://` or bare `postgresql://`, as managed Postgres
+  add-ons hand out) is normalized to the installed psycopg 3 driver
+  (`postgresql+psycopg://`) everywhere it is read — application settings,
+  Alembic migrations, collector and writer grant. SQLAlchemy no longer
+  accepts the `postgres://` scheme and psycopg 2 is not installed, so
+  without this the first deploy would fail at startup on exactly the URL
+  the provider gives. The public deploy itself still waits on choosing
+  where to host it; nothing is running in production yet.
 - Pytest suite and GitHub Actions CI running ruff + tests on every push.
 
 ## Roadmap
@@ -148,7 +159,9 @@ abort with partial summary on infrastructure failure, slice-total
 cross-check), then rate limiting on the authentication endpoints (done
 2026-12-31), then:
 
-1. Public deploy with HTTPS.
+1. Public deploy with HTTPS. The container side is ready (injected `PORT`
+   and provider-style `DATABASE_URL` handled since 2026-12-31); what remains
+   is choosing the host and provisioning it.
 
 Aggregation was already delivered on 2026-12-30 before this ordering was
 set; a working public address is worth more than another endpoint, so

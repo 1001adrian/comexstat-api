@@ -16,8 +16,15 @@ class ConfigurationError(RuntimeError):
     pass
 
 
+def normalized_database_url(database_url: str) -> str:
+    for prefix in ("postgres://", "postgresql://"):
+        if database_url.startswith(prefix):
+            return "postgresql+psycopg://" + database_url[len(prefix) :]
+    return database_url
+
+
 def database_url_from_environment() -> str:
-    return os.environ.get("DATABASE_URL", DEFAULT_DATABASE_URL)
+    return normalized_database_url(os.environ.get("DATABASE_URL", DEFAULT_DATABASE_URL))
 
 
 def positive_int_from_environment(name: str, default: int) -> int:
@@ -47,6 +54,7 @@ class Settings:
     register_ip_window_seconds: int = 3600
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "database_url", normalized_database_url(self.database_url))
         if len(self.jwt_secret.encode()) < MINIMUM_SECRET_BYTES:
             raise ConfigurationError("JWT_SECRET is required and must have at least 32 bytes")
         if self.jwt_secret in PUBLISHED_SECRETS:

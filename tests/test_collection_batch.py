@@ -159,3 +159,51 @@ def test_run_batch_rejects_a_negative_pause_before_collecting():
             pause_seconds=-1,
         )
     assert collected == []
+
+
+def test_infrastructure_failure_aborts_the_batch_keeping_partial_outcomes():
+    from sqlalchemy.exc import OperationalError
+
+    from app.collection_batch import BatchAborted
+
+    collected = []
+
+    def collect(query):
+        collected.append(period_label(query.start))
+        return [row_for(query)]
+
+    def store(query, rows):
+        if query.start == YearMonth(2026, 12):
+            raise OperationalError("insert", {}, Exception("database is down"))
+        return StorageResult(0, len(rows), False)
+
+    with pytest.raises(BatchAborted) as raised:
+        run_batch(
+            batch(end=YearMonth(2027, 1), codes=(HONEY,)),
+            collect,
+            store,
+            pause_seconds=0,
+        )
+    outcomes = raised.value.outcomes
+    assert [outcome.succeeded for outcome in outcomes] == [True, False]
+    assert "database is down" in raised.value.error
+    assert "database is down" in outcomes[1].error
+    assert collected == ["2026-11", "2026-12"]
+
+
+def test_revoked_writer_permission_aborts_the_batch():
+    from app.collection_batch import BatchAborted
+    from app.collection_storage import InfrastructureError
+
+    def store(query, rows):
+        raise InfrastructureError("collection writer permission was revoked")
+
+    with pytest.raises(BatchAborted) as raised:
+        run_batch(
+            batch(end=YearMonth(2026, 12), codes=(HONEY,)),
+            lambda query: [row_for(query)],
+            store,
+            pause_seconds=0,
+        )
+    assert len(raised.value.outcomes) == 1
+    assert "revoked" in raised.value.error

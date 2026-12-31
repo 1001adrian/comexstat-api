@@ -2,9 +2,9 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from app.collection_storage import StorageResult
+from app.collection_storage import InfrastructureError, StorageResult
 from app.comexstat import CollectedRow, CollectionQuery, ComexstatError
 from app.domain import DomainError, NcmCode, TradeFlow, YearMonth
 
@@ -58,10 +58,18 @@ class SliceOutcome:
     rows: tuple[CollectedRow, ...] = ()
     storage: StorageResult | None = None
     error: str | None = None
+    infrastructure_error: str | None = None
 
     @property
     def succeeded(self) -> bool:
         return self.error is None
+
+
+class BatchAborted(RuntimeError):
+    def __init__(self, outcomes: tuple[SliceOutcome, ...], error: str) -> None:
+        super().__init__(error)
+        self.outcomes = outcomes
+        self.error = error
 
 
 def run_batch(
@@ -78,7 +86,10 @@ def run_batch(
     for position, query in enumerate(batch.slices()):
         if position and pause_seconds:
             pause(pause_seconds)
-        outcomes.append(run_slice(query, collect_slice, store_slice))
+        outcome = run_slice(query, collect_slice, store_slice)
+        outcomes.append(outcome)
+        if outcome.infrastructure_error is not None:
+            raise BatchAborted(tuple(outcomes), outcome.infrastructure_error)
     return outcomes
 
 
@@ -98,5 +109,10 @@ def run_slice(
             query=query,
             rows=rows,
             error="stored data conflicts with the collected slice; nothing was written",
+        )
+    except (InfrastructureError, SQLAlchemyError) as error:
+        message = f"infrastructure failure, batch aborted: {error}"
+        return SliceOutcome(
+            query=query, rows=rows, error=message, infrastructure_error=message
         )
     return SliceOutcome(query=query, rows=rows, storage=storage)

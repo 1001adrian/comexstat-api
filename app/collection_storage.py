@@ -8,6 +8,10 @@ from app.domain import DomainError, EmailAddress, NonNegativeAmount
 from app.models import TradeRecordRow, UserRecord
 
 
+class InfrastructureError(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class StorageResult:
     deleted: int
@@ -23,7 +27,9 @@ def require_writer(database: Database, email: EmailAddress) -> int:
 def writer_id(session, email: EmailAddress) -> int:
     user = session.scalar(select(UserRecord).where(UserRecord.email == str(email)))
     if user is None or not user.can_write:
-        raise DomainError("collection writer must be an existing user with write permission")
+        raise InfrastructureError(
+            "collection writer must be an existing user with write permission"
+        )
     return user.id
 
 

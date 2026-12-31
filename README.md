@@ -93,9 +93,16 @@ Development, Industry, Trade and Services (MDIC).
   rejected before any request instead of collecting the same slice twice.
   A failed slice (API error after retries, unknown label, duplicate key,
   storage conflict) does not stop the others: the summary JSON reports every
-  slice and the totals, and the run exits non-zero if any slice failed, so
-  the next scheduled run retries exactly what is missing — recollecting a
-  slice is idempotent. The writer permission is checked once, before the
+  slice and the totals, and the run exits non-zero if any slice failed.
+  Infrastructure failures are different — the database being down or the
+  writer permission being revoked mid-batch would fail every remaining
+  slice the same way, so the batch aborts there instead of burning API
+  requests, but it still prints the partial summary (planned slices,
+  attempted slices, what was already stored) and exits non-zero; no
+  traceback, no lost summary. Rerunning does not skip what already
+  succeeded: the batch keeps no state, so it recollects every slice in the
+  range. That is safe because recollecting a slice replaces it
+  idempotently, but it is not free — it repeats the API requests. The writer permission is checked once, before the
   first request, so a misconfigured scheduled run fails fast instead of
   after collecting. `--sample` is opt-in (0 by default) so scheduled batch
   logs stay compact. Verified live on 2026-12-30 against the MDIC API in
@@ -236,11 +243,17 @@ migrations.
   when the collector replaces a slice. Ordering by total FOB descending with
   the group key as tie-breaker keeps pagination stable when totals tie, and
   there is deliberately no grand-total row mixed into the groups.
-- A batch isolates failures per slice instead of aborting on the first one,
+- A batch isolates slice failures instead of aborting on the first one,
   because the slices are independent and recollecting is idempotent: aborting
   would let one bad NCM code (or one flaky response) block every other month
   until a human intervenes, while continuing plus a non-zero exit lets the
-  scheduler both make progress and surface the failure. The 120-slice cap
+  scheduler both make progress and surface the failure. Infrastructure
+  failures (database down, writer permission revoked) abort the batch,
+  because every remaining slice would fail the same way and continuing
+  would only burn API requests; the partial summary is still printed, so
+  what was already stored is never lost from the report. There is no
+  per-slice state, so a rerun recollects the whole range instead of only
+  what is missing — safe by idempotence, not free in requests. The 120-slice cap
   and the pause between slices keep one run a bounded, polite client of the
   MDIC API; there is deliberately no parallelism, since the bottleneck is a
   public API with unknown rate limits, not local CPU.

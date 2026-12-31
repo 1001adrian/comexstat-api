@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 import app.collect as collect_cli
-from app.collection_storage import store_collection
+from app.collection_storage import InfrastructureError, store_collection
 from app.comexstat import CollectedRow, CollectionQuery
 from app.database import Database
 from app.domain import CountryCode, DomainError, EmailAddress, NcmCode, TradeFlow, YearMonth
@@ -182,9 +182,9 @@ def test_negative_amount_aborts_before_any_delete(database_url):
 def test_writer_must_exist_and_have_write_permission(database_url):
     database = seed(database_url, can_write=False)
     before = snapshot(database)
-    with pytest.raises(DomainError):
+    with pytest.raises(InfrastructureError):
         store_collection(database, QUERY, [collected()], WRITER)
-    with pytest.raises(DomainError):
+    with pytest.raises(InfrastructureError):
         store_collection(database, QUERY, [collected()], EmailAddress("ghost@example.com"))
     assert snapshot(database) == before
     database.dispose()

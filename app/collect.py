@@ -4,8 +4,10 @@ import sys
 from dataclasses import asdict
 from functools import partial
 
-from app.collection_batch import CollectionBatch, SliceOutcome, run_batch
-from app.collection_storage import require_writer, store_collection
+from app.collection_batch import BatchAborted, CollectionBatch, SliceOutcome, run_batch
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.collection_storage import InfrastructureError, require_writer, store_collection
 from app.comexstat import ComexstatClient, ComexstatError, parse_period, period_label
 from app.config import database_url_from_environment
 from app.database import Database
@@ -55,13 +57,24 @@ def main(arguments: list[str]) -> int:
         store_slice = None
         if database is not None:
             store_slice = partial(store_collection, database, writer_email=writer_email)
-        outcomes = run_batch(
-            batch,
-            ComexstatClient().collect,
-            store_slice,
-            pause_seconds=options.pause_seconds,
-        )
-    except (DomainError, ComexstatError) as error:
+        try:
+            outcomes = run_batch(
+                batch,
+                ComexstatClient().collect,
+                store_slice,
+                pause_seconds=options.pause_seconds,
+            )
+        except BatchAborted as aborted:
+            print(
+                json.dumps(
+                    summary_of(batch, list(aborted.outcomes), options, aborted.error),
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            print(f"collection aborted: {aborted.error}", file=sys.stderr)
+            return 1
+    except (DomainError, ComexstatError, InfrastructureError, SQLAlchemyError) as error:
         print(f"collection failed: {error}", file=sys.stderr)
         return 1
     finally:
@@ -71,9 +84,16 @@ def main(arguments: list[str]) -> int:
     return 0 if all(outcome.succeeded for outcome in outcomes) else 1
 
 
-def summary_of(batch: CollectionBatch, outcomes: list[SliceOutcome], options) -> dict:
+def summary_of(
+    batch: CollectionBatch,
+    outcomes: list[SliceOutcome],
+    options,
+    aborted_error: str | None = None,
+) -> dict:
     return {
         "dry_run": not options.write,
+        "planned_slices": batch.slice_count(),
+        "aborted": aborted_error is not None,
         "flow": batch.flow.value,
         "slices": [slice_summary(outcome, options) for outcome in outcomes],
         "totals": {

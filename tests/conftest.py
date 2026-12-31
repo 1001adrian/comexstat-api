@@ -11,7 +11,9 @@ from app.domain import EmailAddress
 from app.grant_writer import grant_writer
 from app.main import create_app
 from app.migrations import alembic_config
-from app.models import Base
+from sqlalchemy import select
+
+from app.models import Base, TradeRecordRow, UserRecord
 
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
@@ -54,3 +56,21 @@ def writer_headers(auth_headers, database_url):
     grant_writer(database, EmailAddress("adrian@example.com"))
     database.dispose()
     return auth_headers
+
+
+@pytest.fixture
+def seed_records(writer_headers, database_url):
+    def seed(records):
+        database = Database(database_url)
+        with database.session() as session:
+            author = session.scalar(
+                select(UserRecord).where(UserRecord.email == "adrian@example.com")
+            )
+            session.add_all(
+                TradeRecordRow(created_by_id=author.id, **record) for record in records
+            )
+            session.commit()
+        database.dispose()
+        return writer_headers
+
+    return seed

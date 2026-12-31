@@ -31,7 +31,7 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
 
 
-class TradeRecordRequest(BaseModel):
+class TradeRecordResponse(BaseModel):
     flow: TradeFlow
     year: int
     month: int
@@ -41,8 +41,6 @@ class TradeRecordRequest(BaseModel):
     fob_value_usd_cents: int
     net_weight_kg: int
 
-
-class TradeRecordResponse(TradeRecordRequest):
     id: int
 
 

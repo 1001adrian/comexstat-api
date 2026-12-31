@@ -57,11 +57,8 @@ RECORDS = [
 
 
 @pytest.fixture
-def seeded(client, writer_headers):
-    for record in RECORDS:
-        response = client.post("/trade-records", json=record, headers=writer_headers)
-        assert response.status_code == 201
-    return writer_headers
+def seeded(seed_records):
+    return seed_records(RECORDS)
 
 
 def aggregates(client, headers, **params):
@@ -139,37 +136,43 @@ def test_aggregate_pagination_and_empty_result(client, seeded):
     assert aggregates(client, seeded, group_by="country", year=2025) == []
 
 
-def test_aggregate_ties_break_by_group_key(client, writer_headers):
-    for country in ("USA", "ARG", "CHN"):
-        record = {
-            "flow": "export",
-            "year": 2026,
-            "month": 11,
-            "ncm_code": "09012100",
-            "country_code": country,
-            "state_code": "MG",
-            "fob_value_usd_cents": 1000,
-            "net_weight_kg": 10,
-        }
-        assert client.post("/trade-records", json=record, headers=writer_headers).status_code == 201
-    rows = aggregates(client, writer_headers, group_by="country")
+def test_aggregate_ties_break_by_group_key(client, seed_records):
+    headers = seed_records(
+        [
+            {
+                "flow": "export",
+                "year": 2026,
+                "month": 11,
+                "ncm_code": "09012100",
+                "country_code": country,
+                "state_code": "MG",
+                "fob_value_usd_cents": 1000,
+                "net_weight_kg": 10,
+            }
+            for country in ("USA", "ARG", "CHN")
+        ]
+    )
+    rows = aggregates(client, headers, group_by="country")
     assert [row["country_code"] for row in rows] == ["ARG", "CHN", "USA"]
 
 
-def test_aggregate_sum_stays_exact_beyond_int64(client, writer_headers):
-    for state in ("MG", "SP"):
-        record = {
-            "flow": "export",
-            "year": 2026,
-            "month": 11,
-            "ncm_code": "09012100",
-            "country_code": "USA",
-            "state_code": state,
-            "fob_value_usd_cents": LARGEST_STORABLE_AMOUNT,
-            "net_weight_kg": LARGEST_STORABLE_AMOUNT,
-        }
-        assert client.post("/trade-records", json=record, headers=writer_headers).status_code == 201
-    rows = aggregates(client, writer_headers, group_by="country")
+def test_aggregate_sum_stays_exact_beyond_int64(client, seed_records):
+    headers = seed_records(
+        [
+            {
+                "flow": "export",
+                "year": 2026,
+                "month": 11,
+                "ncm_code": "09012100",
+                "country_code": "USA",
+                "state_code": state,
+                "fob_value_usd_cents": LARGEST_STORABLE_AMOUNT,
+                "net_weight_kg": LARGEST_STORABLE_AMOUNT,
+            }
+            for state in ("MG", "SP")
+        ]
+    )
+    rows = aggregates(client, headers, group_by="country")
     assert rows[0]["fob_value_usd_cents"] == 2 * LARGEST_STORABLE_AMOUNT
     assert rows[0]["net_weight_kg"] == 2 * LARGEST_STORABLE_AMOUNT
 

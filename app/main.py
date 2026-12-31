@@ -22,9 +22,7 @@ from app.domain import (
     DomainError,
     EmailAddress,
     NcmCode,
-    NonNegativeAmount,
     PlainPassword,
-    YearMonth,
 )
 from app.logging_config import configure_logging
 from app.models import TradeRecordRow, UserRecord
@@ -35,7 +33,6 @@ from app.schemas import (
     PageQuery,
     RegisterRequest,
     TokenResponse,
-    TradeRecordRequest,
     TradeRecordResponse,
     UserResponse,
 )
@@ -124,11 +121,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or expired token")
         return user
 
-    def current_writer(user: Annotated[UserRecord, Depends(current_user)]) -> UserRecord:
-        if not user.can_write:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "write permission required")
-        return user
-
     @application.get("/health")
     def health():
         if not database.is_reachable():
@@ -165,44 +157,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.get("/auth/me", response_model=UserResponse)
     def me(user: Annotated[UserRecord, Depends(current_user)]):
         return UserResponse(id=user.id, email=user.email)
-
-    @application.post(
-        "/trade-records",
-        response_model=TradeRecordResponse,
-        status_code=status.HTTP_201_CREATED,
-    )
-    def create_trade_record(
-        payload: TradeRecordRequest,
-        session: Annotated[Session, Depends(get_session)],
-        user: Annotated[UserRecord, Depends(current_writer)],
-    ):
-        try:
-            period = YearMonth(payload.year, payload.month)
-            record = TradeRecordRow(
-                flow=payload.flow.value,
-                year=period.year,
-                month=period.month,
-                ncm_code=str(NcmCode(payload.ncm_code)),
-                country_code=str(CountryCode(payload.country_code)),
-                state_code=str(BrazilianState(payload.state_code)),
-                fob_value_usd_cents=NonNegativeAmount(
-                    payload.fob_value_usd_cents, "fob_value_usd_cents"
-                ).value,
-                net_weight_kg=NonNegativeAmount(payload.net_weight_kg, "net_weight_kg").value,
-                created_by_id=user.id,
-            )
-        except DomainError as error:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
-        session.add(record)
-        try:
-            session.commit()
-        except IntegrityError as error:
-            session.rollback()
-            raise HTTPException(
-                status.HTTP_409_CONFLICT, "trade record already exists for these dimensions"
-            ) from error
-        session.refresh(record)
-        return record
 
     @application.get("/trade-records", response_model=list[TradeRecordResponse])
     def list_trade_records(

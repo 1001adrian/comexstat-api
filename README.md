@@ -130,8 +130,17 @@ Development, Industry, Trade and Services (MDIC).
 
 ## Roadmap
 
+Order set on 2026-12-30 after external review: failure handling first
+(done the same day — retry of truncated bodies and TLS failures, batch
+abort with partial summary on infrastructure failure, slice-total
+cross-check), then:
+
 1. Rate limiting on the authentication endpoints.
 2. Public deploy with HTTPS.
+
+Aggregation was already delivered on 2026-12-30 before this ordering was
+set; a working public address is worth more than another endpoint, so
+nothing new jumps ahead of the deploy.
 
 ## Running with Docker
 
@@ -151,8 +160,9 @@ startup) already has the initial schema: mark it instead of recreating it with
 
 ## Access model
 
-Trade data is public, so every authenticated user can read every record. Writing is
-restricted: new accounts are read-only, and write permission is granted from the
+Trade data is public, so every authenticated user can read every record. The
+HTTP API has no write endpoint at all: the collector is the only writer, it
+writes as an existing user, and that write permission is granted from the
 server's command line.
 
 ```bash
@@ -218,10 +228,10 @@ migrations.
   including two country labels resolving to the same alpha-3 — means the data
   is not what the query promised, and a silently summed total would be wrong
   without any warning.
-- The collector owns its slice. Records carry no origin column, so recollecting
-  a slice deletes `POST /trade-records` entries inside it too; that is accepted
-  and documented for this study project instead of removing the POST, which
-  still serves manual entry outside collected slices.
+- The collector owns its slice, and there is no manual write endpoint:
+  `POST /trade-records` had no real use, so it was removed instead of adding
+  an origin column to protect manual rows from recollection. One writer,
+  one ownership rule, nothing to reconcile.
 - Special country entries without an ISO alpha-3 code abort the collection:
   inventing a code would corrupt totals just as silently as summing a
   duplicate, so the slice fails loudly and a human decides.

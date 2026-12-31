@@ -55,23 +55,11 @@ def test_me_requires_authentication(client):
     assert client.get("/auth/me", headers=headers).status_code == 401
 
 
-def test_create_and_list_trade_records(client, writer_headers):
-    created = client.post("/trade-records", json=TRADE_RECORD, headers=writer_headers)
-    assert created.status_code == 201
-    assert created.json()["ncm_code"] == "09012100"
-
-    duplicate = client.post("/trade-records", json=TRADE_RECORD, headers=writer_headers)
-    assert duplicate.status_code == 409
-
-    listed = client.get("/trade-records", headers=writer_headers)
+def test_list_trade_records_and_no_manual_write_endpoint(client, seed_records):
+    headers = seed_records([TRADE_RECORD])
+    listed = client.get("/trade-records", headers=headers)
     assert listed.status_code == 200
     assert len(listed.json()) == 1
-
-
-def test_trade_record_validation(client, writer_headers):
-    invalid = {**TRADE_RECORD, "month": 13}
-    response = client.post("/trade-records", json=invalid, headers=writer_headers)
-    assert response.status_code == 422
-
-    unauthenticated = client.post("/trade-records", json=TRADE_RECORD)
-    assert unauthenticated.status_code == 401
+    assert listed.json()[0]["ncm_code"] == "09012100"
+    refused = client.post("/trade-records", json=TRADE_RECORD, headers=headers)
+    assert refused.status_code == 405

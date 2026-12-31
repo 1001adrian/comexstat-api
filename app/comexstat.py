@@ -1,6 +1,7 @@
 import gzip
 import http.client
 import json
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -299,6 +300,14 @@ class ComexstatClient:
                     return json.loads(decoded_body(response).decode())
             except urllib.error.HTTPError as error:
                 error.close()
+                retry_after = retry_after_seconds(error.headers)
+                if retry_after is not None and retry_after > MAXIMUM_RETRY_DELAY_SECONDS:
+                    raise ComexstatError(
+                        f"Comexstat request failed: {error}; Retry-After "
+                        f"{retry_after:g}s exceeds the "
+                        f"{MAXIMUM_RETRY_DELAY_SECONDS:g}s wait budget, giving up "
+                        "instead of returning early"
+                    ) from error
                 if not self._is_retryable_status(error.code) or attempt == self._max_attempts:
                     raise ComexstatError(f"Comexstat request failed: {error}") from error
                 self._sleeper(self._retry_delay(attempt, error.headers))
@@ -307,18 +316,16 @@ class ComexstatClient:
                 TimeoutError,
                 ConnectionError,
                 http.client.IncompleteRead,
-            ) as error:
-                if attempt == self._max_attempts:
-                    raise ComexstatError(f"Comexstat request failed: {error}") from error
-                self._sleeper(self._retry_delay(attempt, None))
-            except (
+                ssl.SSLError,
                 json.JSONDecodeError,
                 UnicodeDecodeError,
                 gzip.BadGzipFile,
                 EOFError,
                 zlib.error,
             ) as error:
-                raise ComexstatError(f"Comexstat request failed: {error}") from error
+                if attempt == self._max_attempts:
+                    raise ComexstatError(f"Comexstat request failed: {error}") from error
+                self._sleeper(self._retry_delay(attempt, None))
         raise ComexstatError("Comexstat request failed: no attempt was made")
 
     def _is_retryable_status(self, status_code: int) -> bool:

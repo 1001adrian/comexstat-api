@@ -68,15 +68,20 @@ Development, Industry, Trade and Services (MDIC).
 - Collector resilience: every Comexstat HTTP request (the query and the country
   table lookups) retries up to 3 attempts on HTTP 429, HTTP 5xx and transient
   network failures (including a response cut mid-body, observed live against
-  the MDIC API on 2026-12-29), with exponential backoff (1s, then 2s) and the server's
-  `Retry-After` seconds honored when present; any single wait is capped at 60s
-  so a scheduled run cannot hang on an absurd header. Other 4xx responses and
-  malformed bodies fail immediately instead of being retried. Requests also
-  ask for `Accept-Encoding: gzip` and decompress the body: observed live on
-  2026-12-29, the MDIC API cut uncompressed chunked responses mid-body for
-  this client while the gzipped response arrived whole (the same 120
-  honey-export rows), so gzip is both smaller and, in practice, more
-  reliable here.
+  the MDIC API on 2026-12-29), TLS failures and bodies that arrive truncated
+  (gzip or JSON that does not decode), with exponential backoff (1s, then 2s)
+  and the server's `Retry-After` seconds honored when present; a
+  `Retry-After` above 60s gives up instead of returning before the server
+  asked, so a scheduled run cannot hang on an absurd header or hammer a
+  server that asked for a long pause. Other 4xx responses fail immediately
+  instead of being retried. Requests also ask for `Accept-Encoding: gzip`
+  and decompress the body: observed once live on 2026-12-29, the MDIC API
+  cut an uncompressed chunked response mid-body for this client while the
+  gzipped response arrived whole (the same 120 honey-export rows). That is
+  one observation, not a proven fix — the coffee slice still failed with
+  gzip on 2026-12-30 and only passed when rerun alone later that day
+  (236 rows, 4,100-byte gzip body, no exception), which points to
+  instability rather than a slice that always fails.
 - Collector batches: one run covers a month range crossed with several NCM
   codes, expanding into single-month, single-NCM slices collected month by
   month, each stored in its own transaction, so the slice guards above hold
@@ -211,11 +216,15 @@ migrations.
   bypassing the access model with a system account, keeping one rule for who
   may write trade records.
 - Retries cover only failures that can plausibly succeed unchanged — rate
-  limits, server errors and transient network failures. A 4xx other than 429
-  means the request itself is wrong and a malformed body means the contract
-  changed; repeating either would only delay the loud failure. `Retry-After`
-  is honored in its delta-seconds form and capped at 60s; the HTTP-date form
-  falls back to exponential backoff rather than trusting clock arithmetic.
+  limits, server errors, transient network and TLS failures, and bodies
+  truncated in transit (gzip or JSON that does not decode: a cut body and a
+  changed contract look the same at decode time, and the attempt budget is
+  small). A 4xx other than 429 means the request itself is wrong; repeating
+  it would only delay the loud failure. `Retry-After` is honored in its
+  delta-seconds form up to a 60s wait budget; above that the collector
+  gives up instead of returning earlier than the server asked, and the
+  HTTP-date form falls back to exponential backoff rather than trusting
+  clock arithmetic.
 - Aggregation is one endpoint with a closed `group_by` enum instead of four
   near-identical endpoints: the dimension maps to fixed columns chosen in
   code, never to a user-supplied column name, and every filter value goes

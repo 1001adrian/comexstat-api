@@ -380,13 +380,12 @@ def test_collect_does_not_retry_client_error():
     assert delays == []
 
 
-def test_collect_does_not_retry_malformed_body():
+def test_collect_retries_truncated_json_body():
     delays = []
-    client, attempts = client_with_outcomes([b"not json", SUCCESS_BODY], delays)
-    with pytest.raises(ComexstatError):
-        collect_one(client)
-    assert len(attempts) == 1
-    assert delays == []
+    client, attempts = client_with_outcomes([b'{"success":', SUCCESS_BODY], delays)
+    assert collect_one(client) == []
+    assert len(attempts) == 2
+    assert delays == [1.0]
 
 
 def test_collect_gives_up_after_max_attempts():
@@ -400,13 +399,15 @@ def test_collect_gives_up_after_max_attempts():
     assert delays == [1.0, 2.0]
 
 
-def test_retry_delay_is_capped_even_when_retry_after_is_huge():
+def test_collect_gives_up_when_retry_after_exceeds_the_wait_budget():
     delays = []
-    client, _attempts = client_with_outcomes(
+    client, attempts = client_with_outcomes(
         [http_error(429, retry_after="3600"), SUCCESS_BODY], delays
     )
-    assert collect_one(client) == []
-    assert delays == [60.0]
+    with pytest.raises(ComexstatError, match="Retry-After"):
+        collect_one(client)
+    assert len(attempts) == 1
+    assert delays == []
 
 
 def test_retry_after_http_date_falls_back_to_backoff():
@@ -477,12 +478,14 @@ def test_collect_requests_and_decodes_gzip_body():
     assert delays == []
 
 
-def test_collect_does_not_retry_malformed_gzip_body():
+def test_collect_retries_truncated_gzip_body():
     import email.message
 
     class BrokenGzipResponse(FakeResponse):
         def __init__(self):
-            super().__init__(b"not gzip")
+            import gzip
+
+            super().__init__(gzip.compress(SUCCESS_BODY)[:12])
             self.headers = email.message.Message()
             self.headers["Content-Encoding"] = "gzip"
 
@@ -491,12 +494,25 @@ def test_collect_does_not_retry_malformed_gzip_body():
 
     def opener(request, timeout):
         attempts.append(request)
-        return BrokenGzipResponse()
+        if len(attempts) == 1:
+            return BrokenGzipResponse()
+        return FakeResponse(SUCCESS_BODY)
 
     client = ComexstatClient(
         base_url="https://example.test", opener=opener, sleeper=delays.append
     )
-    with pytest.raises(ComexstatError):
-        collect_one(client)
-    assert len(attempts) == 1
-    assert delays == []
+    assert collect_one(client) == []
+    assert len(attempts) == 2
+    assert delays == [1.0]
+
+
+def test_collect_retries_tls_failure():
+    import ssl
+
+    delays = []
+    client, attempts = client_with_outcomes(
+        [ssl.SSLError("record layer failure"), SUCCESS_BODY], delays
+    )
+    assert collect_one(client) == []
+    assert len(attempts) == 2
+    assert delays == [1.0]

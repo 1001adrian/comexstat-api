@@ -201,6 +201,12 @@ migrations.
   removed. The delete and the inserts share one transaction, so a failed
   write leaves the previous slice intact. An empty response is treated as a
   suspect answer, not as proof the slice became empty, and deletes nothing.
+- Detail is cross-checked against the slice total (same month and NCM, no
+  country/state detail) before anything is stored, because no other guard
+  sees a response that is complete-looking but missing rows inside the
+  slice. It costs one extra request per slice and catches truncated
+  detail; data missing at the source still passes, since both answers
+  agree — that limit is documented instead of hidden.
 - One slice covers exactly one month and one NCM code, because the
   empty-response guard only protects the response as a whole: asking for two
   months (or two NCM codes) and getting only one back would delete the other

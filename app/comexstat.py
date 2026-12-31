@@ -51,13 +51,19 @@ class CollectionQuery:
             )
 
     def payload(self) -> dict:
+        return self._payload(["ncm", "country", "state"])
+
+    def totals_payload(self) -> dict:
+        return self._payload([])
+
+    def _payload(self, details: list[str]) -> dict:
         filters = [{"filter": "ncm", "values": [str(code) for code in self.ncm_codes]}]
         return {
             "flow": self.flow.value,
             "monthDetail": True,
             "period": {"from": period_label(self.start), "to": period_label(self.end)},
             "filters": filters,
-            "details": ["ncm", "country", "state"],
+            "details": details,
             "metrics": ["metricFOB", "metricKG"],
         }
 
@@ -239,8 +245,10 @@ class ComexstatClient:
         self._country_codes: dict[str, CountryCode] = {}
 
     def collect(self, query: CollectionQuery) -> list[CollectedRow]:
-        response = self._transport(f"{self._base_url}/general?language=pt", query.payload())
-        raw_rows = extract_rows(response)
+        url = f"{self._base_url}/general?language=pt"
+        raw_rows = extract_rows(self._transport(url, query.payload()))
+        totals_rows = extract_rows(self._transport(url, query.totals_payload()))
+        verify_slice_total(query, raw_rows, totals_rows)
         codes = self._resolve_country_codes([country_label_of(row) for row in raw_rows])
         return [
             parse_row(query.flow, row, codes[normalized_label(country_label_of(row))])
@@ -369,3 +377,54 @@ def extract_rows(response: dict) -> list[dict]:
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ComexstatError("Comexstat response has no data list")
     return rows
+
+
+def metric_totals(raw: dict) -> tuple[int, int]:
+    try:
+        return usd_cents(raw["metricFOB"]), int(Decimal(str(raw["metricKG"])))
+    except (KeyError, TypeError, ValueError, InvalidOperation) as error:
+        raise ComexstatError(f"unexpected Comexstat row shape: {sorted(raw)}") from error
+
+
+def verify_slice_total(
+    query: CollectionQuery, raw_rows: list[dict], totals_rows: list[dict]
+) -> None:
+    detail = (
+        tuple(
+            sum(values)
+            for values in zip(
+                *(metric_totals(row) for row in raw_rows), strict=True
+            )
+        )
+        if raw_rows
+        else (0, 0)
+    )
+    if not totals_rows:
+        total = (0, 0)
+    elif len(totals_rows) == 1:
+        total = metric_totals(totals_rows[0])
+        try:
+            period = YearMonth(
+                int(totals_rows[0]["year"]), int(totals_rows[0]["monthNumber"])
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise ComexstatError(
+                f"unexpected Comexstat row shape: {sorted(totals_rows[0])}"
+            ) from error
+        if period != query.start:
+            raise ComexstatError(
+                "Comexstat slice total does not add up: total is for "
+                f"{period_label(period)}, slice is {period_label(query.start)}"
+            )
+    else:
+        raise ComexstatError(
+            "Comexstat slice total does not add up: expected one total row, "
+            f"got {len(totals_rows)}"
+        )
+    if detail != total:
+        raise ComexstatError(
+            "Comexstat detail does not add up to the slice total: detail sums to "
+            f"{detail[0]} FOB cents and {detail[1]} kg, total says "
+            f"{total[0]} FOB cents and {total[1]} kg; aborting instead of "
+            "storing a partial slice"
+        )

@@ -170,7 +170,10 @@ def test_collect_posts_query_and_parses_rows_through_injected_transport():
         TradeFlow.EXPORT, YearMonth(2026, 9), YearMonth(2026, 9), (NcmCode("04090000"),)
     )
     rows = client.collect(query)
-    assert calls == [("https://example.test/general?language=pt", query.payload())]
+    assert calls == [
+        ("https://example.test/general?language=pt", query.payload()),
+        ("https://example.test/general?language=pt", query.totals_payload()),
+    ]
     assert get_calls == [
         "https://example.test/tables/countries?language=pt",
         "https://example.test/tables/countries/249?language=pt",
@@ -270,6 +273,14 @@ def test_collect_caches_country_table_and_codes_across_calls():
     get_calls = []
 
     def transport(url, payload):
+        if not payload["details"]:
+            total = {
+                "year": "2026",
+                "monthNumber": "09",
+                "metricFOB": "1916966",
+                "metricKG": "543586",
+            }
+            return {"success": True, "data": {"list": [total]}}
         return {"success": True, "data": {"list": [RAW_ROW, RAW_ROW]}}
 
     client = ComexstatClient(
@@ -315,7 +326,7 @@ def client_with_outcomes(outcomes, delays, **overrides):
 
     def opener(request, timeout):
         attempts.append(request)
-        outcome = outcomes[len(attempts) - 1]
+        outcome = outcomes[len(attempts) - 1] if len(attempts) <= len(outcomes) else SUCCESS_BODY
         if isinstance(outcome, Exception):
             raise outcome
         return FakeResponse(outcome)
@@ -345,7 +356,7 @@ def test_collect_retries_rate_limit_honoring_retry_after():
         [http_error(429, retry_after="7"), SUCCESS_BODY], delays
     )
     assert collect_one(client) == []
-    assert len(attempts) == 2
+    assert len(attempts) == 3
     assert delays == [7.0]
 
 
@@ -355,7 +366,7 @@ def test_collect_retries_server_error_with_exponential_backoff():
         [http_error(503), http_error(500), SUCCESS_BODY], delays
     )
     assert collect_one(client) == []
-    assert len(attempts) == 3
+    assert len(attempts) == 4
     assert delays == [1.0, 2.0]
 
 
@@ -367,7 +378,7 @@ def test_collect_retries_transient_network_failure():
         [urllib.error.URLError("connection reset"), SUCCESS_BODY], delays
     )
     assert collect_one(client) == []
-    assert len(attempts) == 2
+    assert len(attempts) == 3
     assert delays == [1.0]
 
 
@@ -384,7 +395,7 @@ def test_collect_retries_truncated_json_body():
     delays = []
     client, attempts = client_with_outcomes([b'{"success":', SUCCESS_BODY], delays)
     assert collect_one(client) == []
-    assert len(attempts) == 2
+    assert len(attempts) == 3
     assert delays == [1.0]
 
 
@@ -449,7 +460,7 @@ def test_collect_retries_response_cut_mid_body():
         base_url="https://example.test", opener=opener, sleeper=delays.append
     )
     assert collect_one(client) == []
-    assert len(attempts) == 2
+    assert len(attempts) == 3
     assert delays == [1.0]
 
 
@@ -502,7 +513,7 @@ def test_collect_retries_truncated_gzip_body():
         base_url="https://example.test", opener=opener, sleeper=delays.append
     )
     assert collect_one(client) == []
-    assert len(attempts) == 2
+    assert len(attempts) == 3
     assert delays == [1.0]
 
 
@@ -514,5 +525,59 @@ def test_collect_retries_tls_failure():
         [ssl.SSLError("record layer failure"), SUCCESS_BODY], delays
     )
     assert collect_one(client) == []
-    assert len(attempts) == 2
+    assert len(attempts) == 3
     assert delays == [1.0]
+
+
+def totals_transport(detailed_rows, totals_rows, calls=None):
+    def transport(url, payload):
+        if calls is not None:
+            calls.append(payload["details"])
+        rows = detailed_rows if payload["details"] else totals_rows
+        return {"success": True, "data": {"list": rows}}
+
+    return transport
+
+
+def test_collect_cross_checks_detail_sums_against_the_slice_total():
+    calls = []
+    totals = [{"year": "2026", "monthNumber": "09", "metricFOB": "958483", "metricKG": "271793"}]
+    client = ComexstatClient(
+        transport=totals_transport([RAW_ROW], totals, calls),
+        get_transport=fake_get_transport([]),
+    )
+    assert len(collect_one(client)) == 1
+    assert calls == [["ncm", "country", "state"], []]
+
+
+@pytest.mark.parametrize(
+    "totals",
+    [
+        [{"year": "2026", "monthNumber": "09", "metricFOB": "958484", "metricKG": "271793"}],
+        [{"year": "2026", "monthNumber": "09", "metricFOB": "958483", "metricKG": "271794"}],
+        [],
+        [
+            {"year": "2026", "monthNumber": "09", "metricFOB": "958483", "metricKG": "271793"},
+            {"year": "2026", "monthNumber": "09", "metricFOB": "0", "metricKG": "0"},
+        ],
+    ],
+)
+def test_collect_aborts_when_detail_does_not_add_up_to_the_slice_total(totals):
+    client = ComexstatClient(
+        transport=totals_transport([RAW_ROW], totals),
+        get_transport=fake_get_transport([]),
+    )
+    with pytest.raises(ComexstatError, match="does not add up"):
+        collect_one(client)
+
+
+def test_collect_aborts_when_detail_is_empty_but_the_slice_total_is_not():
+    totals = [{"year": "2026", "monthNumber": "09", "metricFOB": "1", "metricKG": "1"}]
+    client = ComexstatClient(transport=totals_transport([], totals))
+    with pytest.raises(ComexstatError, match="does not add up"):
+        collect_one(client)
+
+
+def test_collect_accepts_an_empty_slice_with_an_empty_total():
+    client = ComexstatClient(transport=totals_transport([], []))
+    assert collect_one(client) == []

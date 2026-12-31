@@ -26,6 +26,7 @@ from app.domain import (
 )
 from app.logging_config import configure_logging
 from app.models import TradeRecordRow, UserRecord
+from app.rate_limit import RateLimit, SlidingWindowRateLimiter
 from app.schemas import (
     AggregateQuery,
     AggregateResponse,
@@ -56,6 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         resolved.jwt_secret, resolved.jwt_algorithm, resolved.access_token_minutes
     )
     logger = configure_logging()
+    rate_limiter = SlidingWindowRateLimiter()
     @asynccontextmanager
     async def lifespan(_application: FastAPI) -> AsyncIterator[None]:
         yield
@@ -121,6 +123,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or expired token")
         return user
 
+    def client_address(request: Request) -> str:
+        return request.client.host if request.client is not None else "unknown"
+
+    def enforce_rate_limit(limits: list[RateLimit]) -> None:
+        retry_after = rate_limiter.try_acquire(limits)
+        if retry_after is not None:
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                "too many attempts, try again later",
+                headers={"Retry-After": str(retry_after)},
+            )
+
     @application.get("/health")
     def health():
         if not database.is_reachable():
@@ -130,7 +144,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.post(
         "/auth/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED
     )
-    def register(payload: RegisterRequest, session: Annotated[Session, Depends(get_session)]):
+    def register(
+        payload: RegisterRequest,
+        request: Request,
+        session: Annotated[Session, Depends(get_session)],
+    ):
+        enforce_rate_limit(
+            [
+                RateLimit(
+                    key=f"register:ip:{client_address(request)}",
+                    max_events=resolved.register_ip_max_attempts,
+                    window_seconds=resolved.register_ip_window_seconds,
+                )
+            ]
+        )
         try:
             email = EmailAddress(str(payload.email))
             password = PlainPassword(payload.password)
@@ -147,11 +174,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return UserResponse(id=user.id, email=user.email)
 
     @application.post("/auth/login", response_model=TokenResponse)
-    def login(payload: LoginRequest, session: Annotated[Session, Depends(get_session)]):
+    def login(
+        payload: LoginRequest,
+        request: Request,
+        session: Annotated[Session, Depends(get_session)],
+    ):
         email = str(EmailAddress(str(payload.email)))
+        address = client_address(request)
+        account_key = f"login:account:{address}:{email}"
+        enforce_rate_limit(
+            [
+                RateLimit(
+                    key=account_key,
+                    max_events=resolved.login_account_max_attempts,
+                    window_seconds=resolved.login_account_window_seconds,
+                ),
+                RateLimit(
+                    key=f"login:ip:{address}",
+                    max_events=resolved.login_ip_max_attempts,
+                    window_seconds=resolved.login_ip_window_seconds,
+                ),
+            ]
+        )
         user = session.scalar(select(UserRecord).where(UserRecord.email == email))
         if user is None or not hasher.verify(payload.password, user.password_hash):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid email or password")
+        rate_limiter.clear(account_key)
         return TokenResponse(access_token=tokens.issue(user.id, user.email))
 
     @application.get("/auth/me", response_model=UserResponse)

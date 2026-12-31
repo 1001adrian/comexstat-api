@@ -8,7 +8,7 @@ Development, Industry, Trade and Services (MDIC).
 > AI assistance and reviewed by Adrian. It has no clients and is not running in
 > production. Commit dates are real; the project grows in small daily steps.
 
-## What exists today (day 3)
+## What exists today (day 4)
 
 - FastAPI application with structured JSON request logs (request id, method, path,
   status, duration).
@@ -17,6 +17,18 @@ Development, Industry, Trade and Services (MDIC).
   through Alembic migrations; the application never creates tables on startup.
 - JWT authentication: register, login and `GET /auth/me`. Passwords are hashed with
   PBKDF2-HMAC-SHA256 from the standard library.
+- Rate limiting on the authentication endpoints (added 2026-12-31): an in-memory
+  sliding-window limiter returns `429` with a `Retry-After` header once a budget is
+  spent. Login attempts are capped per account and client address (5 per 15 minutes
+  by default; a successful login clears that account's failures) and per client
+  address across accounts (30 per 15 minutes); registrations are capped per client
+  address (10 per hour). Every limit is tunable through the environment (see
+  `.env.example`). Honest limits: the counters live in the process memory, so they
+  reset on restart and are not shared between replicas — fine for the single
+  instance this study project runs, not a distributed limiter. The client address
+  is the one the server sees (`request.client`); `X-Forwarded-For` is only honored
+  through uvicorn's trusted-proxy settings, so behind a reverse proxy the proxy
+  setup decides whether addresses are per-visitor or shared.
 - Initial trade-record model (flow, year/month, NCM code, country, Brazilian UF,
   FOB value in USD cents, net weight in kg) with domain value objects validating
   each dimension and a unique constraint across dimensions.
@@ -133,10 +145,10 @@ Development, Industry, Trade and Services (MDIC).
 Order set on 2026-12-30 after external review: failure handling first
 (done the same day — retry of truncated bodies and TLS failures, batch
 abort with partial summary on infrastructure failure, slice-total
-cross-check), then:
+cross-check), then rate limiting on the authentication endpoints (done
+2026-12-31), then:
 
-1. Rate limiting on the authentication endpoints.
-2. Public deploy with HTTPS.
+1. Public deploy with HTTPS.
 
 Aggregation was already delivered on 2026-12-30 before this ordering was
 set; a working public address is worth more than another endpoint, so
@@ -180,9 +192,10 @@ set -a && . ./.env && set +a
 .venv/bin/uvicorn app.main:create_app --factory --reload
 ```
 
-Configuration comes from `DATABASE_URL` and `JWT_SECRET` (see `.env.example`).
-`JWT_SECRET` is required, must have at least 32 bytes and has no default: the
-application refuses to start without it.
+Configuration comes from `DATABASE_URL` and `JWT_SECRET` (see `.env.example`),
+plus the optional rate-limit variables listed there. `JWT_SECRET` is required,
+must have at least 32 bytes and has no default: the application refuses to start
+without it.
 
 ## Tests
 

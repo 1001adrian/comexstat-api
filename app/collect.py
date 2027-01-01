@@ -67,7 +67,13 @@ def main(arguments: list[str]) -> int:
         except BatchAborted as aborted:
             print(
                 json.dumps(
-                    summary_of(batch, list(aborted.outcomes), options, aborted.error),
+                    summary_of(
+                        batch,
+                        list(aborted.outcomes),
+                        options.write,
+                        options.sample,
+                        aborted.error,
+                    ),
                     ensure_ascii=False,
                     indent=2,
                 )
@@ -80,22 +86,24 @@ def main(arguments: list[str]) -> int:
     finally:
         if database is not None:
             database.dispose()
-    print(json.dumps(summary_of(batch, outcomes, options), ensure_ascii=False, indent=2))
+    summary = summary_of(batch, outcomes, options.write, options.sample)
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if all(outcome.succeeded for outcome in outcomes) else 1
 
 
 def summary_of(
     batch: CollectionBatch,
     outcomes: list[SliceOutcome],
-    options,
+    write: bool,
+    sample: int = 0,
     aborted_error: str | None = None,
 ) -> dict:
     return {
-        "dry_run": not options.write,
+        "dry_run": not write,
         "planned_slices": batch.slice_count(),
         "aborted": aborted_error is not None,
         "flow": batch.flow.value,
-        "slices": [slice_summary(outcome, options) for outcome in outcomes],
+        "slices": [slice_summary(outcome, sample) for outcome in outcomes],
         "totals": {
             "slices": len(outcomes),
             "succeeded": sum(outcome.succeeded for outcome in outcomes),
@@ -111,7 +119,7 @@ def summary_of(
     }
 
 
-def slice_summary(outcome: SliceOutcome, options) -> dict:
+def slice_summary(outcome: SliceOutcome, sample: int = 0) -> dict:
     summary = {
         "period": period_label(outcome.query.start),
         "ncm_code": str(outcome.query.ncm_codes[0]),
@@ -123,8 +131,8 @@ def slice_summary(outcome: SliceOutcome, options) -> dict:
         summary["skipped_empty_response"] = outcome.storage.skipped_empty_response
     if outcome.error is not None:
         summary["error"] = outcome.error
-    if options.sample > 0:
-        summary["sample"] = [serializable(row) for row in outcome.rows[: options.sample]]
+    if sample > 0:
+        summary["sample"] = [serializable(row) for row in outcome.rows[:sample]]
     return summary
 
 

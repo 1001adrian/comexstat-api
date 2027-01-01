@@ -165,6 +165,35 @@ Development, Industry, Trade and Services (MDIC).
   (coffee, 2026-08) failed with the server closing the connection even
   after the built-in retries; the other slices were unaffected and the run
   exited 1 reporting the failure.
+- Scheduled collection (added 2027-01-01): `python -m app.collect_scheduled`
+  collects a moving window instead of an explicit range — the last
+  `COLLECT_MONTHS` closed months (3 by default), ending `COLLECT_LAG_MONTHS`
+  before the current month (1 by default, so an unfinished month is never
+  collected), for the comma-separated NCM codes in `COLLECT_NCM_CODES`
+  (required; there is no default list to silently collect the wrong thing)
+  and the flows in `COLLECT_FLOWS` (`export,import` by default). Every run
+  recollects the whole window: each slice replaces the stored one, so MDIC
+  revisions of recent months are picked up with no state to keep, at the
+  cost of repeating the requests. A month the MDIC has not published yet
+  returns empty and, per the empty-response guard, deletes nothing, so
+  running before publication is harmless and the next run fills it in.
+  Dry-run by default; `--write` stores as the writer named by
+  `--writer-email` or `COLLECT_WRITER_EMAIL`, checked once before the first
+  request. A failed slice does not stop the other flow, an infrastructure
+  failure aborts with the partial summary, and any failure exits non-zero
+  so the scheduler surfaces it. On the deploy host it is one cron line (or
+  a systemd timer) inside the api container, for example weekly:
+
+  ```bash
+  docker compose exec -T api python -m app.collect_scheduled --write
+  ```
+
+  Nothing runs it yet: there is no host until the deploy below happens, so
+  this is ready to enable, not a running schedule. Verified live on
+  2027-01-01 in dry-run against the MDIC API with the defaults and the
+  honey NCM: window 2026-10 to 2026-12, 127 and 118 export rows for
+  October and November, December empty (not yet published on January 1st),
+  imports empty, exit 0.
 - Aggregation endpoint: `GET /trade-records/aggregates?group_by=country`
   groups stored records by one dimension — `ncm`, `country`, `state` or
   `period` (year + month) — and returns, per group, the record count and the
@@ -219,7 +248,8 @@ cross-check), then rate limiting on the authentication endpoints (done
 
 1. Public deploy with HTTPS. The container side is ready (injected `PORT`
    and provider-style `DATABASE_URL` handled since 2026-12-31,
-   trusted-proxy forwarding and HSTS since 2027-01-01); what remains
+   trusted-proxy forwarding and HSTS since 2027-01-01, and the scheduled
+   collection ready to enable on the host the same day); what remains
    is choosing the host and provisioning it.
 
 Aggregation was already delivered on 2026-12-30 before this ordering was
@@ -345,6 +375,15 @@ migrations.
   when the collector replaces a slice. Ordering by total FOB descending with
   the group key as tie-breaker keeps pagination stable when totals tie, and
   there is deliberately no grand-total row mixed into the groups.
+- The scheduled window recollects recent closed months instead of tracking
+  what is already stored, because the collector keeps no state and slice
+  replacement is idempotent: a state file would be one more thing to drift
+  from the database, while recollecting three months is a handful of polite
+  requests that also absorbs MDIC revisions. The lag exists because the
+  current month is unfinished — collecting it would store a partial slice
+  that looks complete — and the window length is the revision horizon: a
+  revision older than the window is only picked up by an explicit
+  backfill run of `app.collect`, which is documented instead of hidden.
 - A batch isolates slice failures instead of aborting on the first one,
   because the slices are independent and recollecting is idempotent: aborting
   would let one bad NCM code (or one flaky response) block every other month

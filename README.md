@@ -53,7 +53,12 @@ Development, Industry, Trade and Services (MDIC).
 - Initial trade-record model (flow, year/month, NCM code, country, Brazilian UF,
   FOB value in USD cents, net weight in kg) with domain value objects validating
   each dimension and a unique constraint across dimensions.
-- `GET /health` reporting database reachability.
+- `GET /health` reporting database reachability. The probe result is cached
+  for five seconds, because the route is exempt from the global rate limit
+  (platform health checks must not be throttled into a false outage) and an
+  uncached `SELECT 1` per hit would make it a cheap way to churn the
+  connection pool; the trade-off is that a database outage or recovery shows
+  up at most five seconds late.
 - Comexstat collector foundation: a standard-library HTTP client for the official
   `POST /general` query (monthly rows detailed by NCM, country and state, FOB and
   net-kg metrics) with typed parsing into domain value objects. Each slice

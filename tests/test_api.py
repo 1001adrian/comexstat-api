@@ -1,3 +1,5 @@
+from app.database import Database
+
 TRADE_RECORD = {
     "flow": "export",
     "year": 2026,
@@ -15,6 +17,41 @@ def test_health_reports_database_ok(client):
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "database": "ok"}
     assert response.headers["x-request-id"]
+
+
+def test_health_probe_result_is_cached_briefly(monkeypatch):
+    now = [1_000.0]
+    probes = []
+
+    def probe(self):
+        probes.append(now[0])
+        return len(probes) > 1
+
+    monkeypatch.setattr(Database, "_probe_database", probe)
+    database = Database(
+        "sqlite://", health_cache_seconds=5, clock=lambda: now[0]
+    )
+    assert database.is_reachable() is False
+    now[0] += 4
+    assert database.is_reachable() is False
+    assert len(probes) == 1
+    now[0] += 1
+    assert database.is_reachable() is True
+    assert len(probes) == 2
+    database.dispose()
+
+
+def test_health_endpoint_does_not_query_the_database_on_every_hit(client, monkeypatch):
+    probes = []
+
+    def probe(self):
+        probes.append(1)
+        return True
+
+    monkeypatch.setattr(Database, "_probe_database", probe)
+    for _ in range(5):
+        assert client.get("/health").status_code == 200
+    assert len(probes) == 1
 
 
 def test_register_login_and_me(client):

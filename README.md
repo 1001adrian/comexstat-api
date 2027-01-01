@@ -8,7 +8,7 @@ Development, Industry, Trade and Services (MDIC).
 > AI assistance and reviewed by Adrian. It has no clients and is not running in
 > production. Commit dates are real; the project grows in small daily steps.
 
-## What exists today (day 4)
+## What exists today (day 5)
 
 - FastAPI application with structured JSON request logs (request id, method, path,
   status, duration).
@@ -27,8 +27,9 @@ Development, Industry, Trade and Services (MDIC).
   reset on restart and are not shared between replicas — fine for the single
   instance this study project runs, not a distributed limiter. The client address
   is the one the server sees (`request.client`); `X-Forwarded-For` is only honored
-  through uvicorn's trusted-proxy settings, so behind a reverse proxy the proxy
-  setup decides whether addresses are per-visitor or shared.
+  from proxies listed in `FORWARDED_ALLOW_IPS` (localhost only by default), so
+  behind a reverse proxy that setting decides whether addresses are per-visitor
+  or shared.
 - Initial trade-record model (flow, year/month, NCM code, country, Brazilian UF,
   FOB value in USD cents, net weight in kg) with domain value objects validating
   each dimension and a unique constraint across dimensions.
@@ -148,7 +149,23 @@ Development, Industry, Trade and Services (MDIC).
   accepts the `postgres://` scheme and psycopg 2 is not installed, so
   without this the first deploy would fail at startup on exactly the URL
   the provider gives. The public deploy itself still waits on choosing
-  where to host it; nothing is running in production yet.
+  where to host it; nothing is running in production yet. Since
+  2027-01-01 the container also passes uvicorn `--proxy-headers` with
+  `--forwarded-allow-ips` taken from `FORWARDED_ALLOW_IPS` (localhost only
+  by default): behind the hosting platform's HTTPS proxy, set it to that
+  proxy's addresses or networks — or `*` only when the platform proxy is
+  the sole way in — so the rate limiter sees the per-visitor address
+  instead of bucketing everyone under the proxy's address, and the request
+  scheme is the public `https`. Trusting everyone while the container is
+  directly reachable would let visitors spoof `X-Forwarded-For` and evade
+  the per-IP limits, which is why the default trusts nobody off-host.
+  Responses served over https carry `Strict-Transport-Security`
+  (`max-age=31536000; includeSubDomains`, no preload); plain-http responses
+  do not, so local development is unaffected. Verified live locally on
+  2027-01-01 against uvicorn with the container's flags: with a trusted
+  proxy, a forwarded https request got the HSTS header and registrations
+  were rate-limited per forwarded address; with an untrusted peer, the
+  forwarded headers were ignored entirely (no HSTS, one shared bucket).
 - Pytest suite and GitHub Actions CI running ruff + tests on every push.
 
 ## Roadmap
@@ -160,7 +177,8 @@ cross-check), then rate limiting on the authentication endpoints (done
 2026-12-31), then:
 
 1. Public deploy with HTTPS. The container side is ready (injected `PORT`
-   and provider-style `DATABASE_URL` handled since 2026-12-31); what remains
+   and provider-style `DATABASE_URL` handled since 2026-12-31,
+   trusted-proxy forwarding and HSTS since 2027-01-01); what remains
    is choosing the host and provisioning it.
 
 Aggregation was already delivered on 2026-12-30 before this ordering was
@@ -206,7 +224,8 @@ set -a && . ./.env && set +a
 ```
 
 Configuration comes from `DATABASE_URL` and `JWT_SECRET` (see `.env.example`),
-plus the optional rate-limit variables listed there. `JWT_SECRET` is required,
+plus the optional rate-limit and `FORWARDED_ALLOW_IPS` variables listed there.
+`JWT_SECRET` is required,
 must have at least 32 bytes and has no default: the application refuses to start
 without it.
 

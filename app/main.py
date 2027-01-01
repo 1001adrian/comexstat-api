@@ -47,6 +47,7 @@ SECURITY_HEADERS = {
     "referrer-policy": "no-referrer",
     "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
 }
+HSTS_HEADER = "max-age=31536000; includeSubDomains"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -87,6 +88,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["x-request-id"] = request_id
         for name, value in SECURITY_HEADERS.items():
             response.headers[name] = value
+        if request.url.scheme == "https":
+            response.headers["strict-transport-security"] = HSTS_HEADER
         if request.url.path in ("/docs", "/redoc"):
             del response.headers["content-security-policy"]
         if request.url.path.startswith("/auth/"):

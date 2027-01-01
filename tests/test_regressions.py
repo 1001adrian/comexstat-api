@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import jwt
 import pytest
+from fastapi.testclient import TestClient
 
 from app.config import ConfigurationError, Settings
 from app.database import Database
@@ -135,6 +136,20 @@ def test_security_headers_and_request_id_allowlist(client):
     assert response.headers["x-frame-options"] == "DENY"
     assert response.headers["referrer-policy"] == "no-referrer"
     assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+    assert "strict-transport-security" not in response.headers
+
+
+def test_hsts_is_sent_only_over_https():
+    settings = Settings(
+        database_url="sqlite://", jwt_secret="hsts-test-secret-with-32-plus-bytes"
+    )
+    with TestClient(create_app(settings), base_url="https://testserver") as https_client:
+        response = https_client.get("/health")
+    assert response.status_code == 200
+    assert (
+        response.headers["strict-transport-security"]
+        == "max-age=31536000; includeSubDomains"
+    )
 
 
 @pytest.mark.parametrize("path", ["/docs", "/redoc"])

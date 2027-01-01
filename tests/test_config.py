@@ -43,3 +43,9 @@ def test_provider_style_database_url_is_normalized_everywhere_it_is_read(monkeyp
 def test_container_listens_on_the_port_the_platform_injects():
     dockerfile = (PROJECT_ROOT / "Dockerfile").read_text()
     assert "--port ${PORT:-8000}" in dockerfile
+
+
+def test_container_trusts_forwarded_headers_only_from_configured_proxies():
+    dockerfile = (PROJECT_ROOT / "Dockerfile").read_text()
+    assert "--proxy-headers" in dockerfile
+    assert '--forwarded-allow-ips \\"${FORWARDED_ALLOW_IPS:-127.0.0.1,::1}\\"' in dockerfile

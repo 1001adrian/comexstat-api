@@ -25,7 +25,11 @@ Development, Industry, Trade and Services (MDIC).
   address (10 per hour). Every limit is tunable through the environment (see
   `.env.example`). Honest limits: the counters live in the process memory, so they
   reset on restart and are not shared between replicas — fine for the single
-  instance this study project runs, not a distributed limiter. The client address
+  instance this study project runs, not a distributed limiter. Memory stays
+  bounded two ways: at most 10,000 keys are tracked (the oldest is evicted
+  under capacity pressure) and a sweep at most once a minute discards keys
+  whose window has fully expired, so addresses that never return do not pile
+  up until the cap forces them out. The client address
   is the one the server sees (`request.client`); `X-Forwarded-For` is only honored
   from proxies listed in `FORWARDED_ALLOW_IPS` (localhost only by default), so
   behind a reverse proxy that setting decides whether addresses are per-visitor

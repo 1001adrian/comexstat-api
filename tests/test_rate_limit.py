@@ -73,6 +73,34 @@ def test_limiter_bounds_tracked_keys_by_evicting_the_oldest():
     assert limiter.try_acquire([limit("third", max_events=1)]) is not None
 
 
+def test_limiter_discards_expired_keys_without_capacity_pressure():
+    clock = FakeClock()
+    limiter = SlidingWindowRateLimiter(clock=clock)
+    assert limiter.try_acquire([limit("old-ip", max_events=1)]) is None
+    assert limiter.try_acquire([limit("long-window", max_events=1, window_seconds=3600)]) is None
+    clock.advance(61)
+    assert limiter.try_acquire([limit("new-ip", max_events=1)]) is None
+    assert set(limiter._buckets) == {"long-window", "new-ip"}
+
+
+def test_limiter_sweep_is_amortized_not_per_request():
+    clock = FakeClock()
+    limiter = SlidingWindowRateLimiter(clock=clock, sweep_interval_seconds=60)
+    assert limiter.try_acquire([limit("old-ip", max_events=1)]) is None
+    clock.advance(61)
+    assert limiter.try_acquire([limit("new-ip", max_events=1)]) is None
+    assert "old-ip" not in limiter._buckets
+    assert limiter.try_acquire(
+        [limit("short-window", max_events=1, window_seconds=10)]
+    ) is None
+    clock.advance(11)
+    assert limiter.try_acquire([limit("third-ip", max_events=1)]) is None
+    assert "short-window" in limiter._buckets
+    clock.advance(49)
+    assert limiter.try_acquire([limit("fourth-ip", max_events=1)]) is None
+    assert "short-window" not in limiter._buckets
+
+
 def test_limiter_rejects_invalid_limits():
     with pytest.raises(ValueError):
         limit(max_events=0)
@@ -80,6 +108,8 @@ def test_limiter_rejects_invalid_limits():
         limit(window_seconds=0)
     with pytest.raises(ValueError):
         SlidingWindowRateLimiter(max_keys=0)
+    with pytest.raises(ValueError):
+        SlidingWindowRateLimiter(sweep_interval_seconds=0)
 
 
 def test_rate_limit_settings_must_be_positive(database_url, monkeypatch):

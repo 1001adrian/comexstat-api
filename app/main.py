@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.aggregation import TradeAggregation
+from app.bot_guard import is_scanner_user_agent
 from app.config import Settings
 from app.database import Database
 from app.domain import (
@@ -77,13 +78,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request_id = supplied if REQUEST_ID_PATTERN.fullmatch(supplied) else str(uuid.uuid4())
         started = time.perf_counter()
         failure = None
-        try:
-            response = await call_next(request)
-        except Exception as error:
-            failure = error
-            response = JSONResponse(
-                {"detail": "internal server error"}, status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
+        blocked = request.url.path != "/robots.txt" and is_scanner_user_agent(
+            request.headers.get("user-agent", "")
+        )
+        if blocked:
+            response = JSONResponse({"detail": "forbidden"}, status.HTTP_403_FORBIDDEN)
+        else:
+            try:
+                response = await call_next(request)
+            except Exception as error:
+                failure = error
+                response = JSONResponse(
+                    {"detail": "internal server error"},
+                    status.HTTP_500_INTERNAL_SERVER_ERROR,
+                )
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         response.headers["x-request-id"] = request_id
         for name, value in SECURITY_HEADERS.items():
@@ -96,7 +104,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response.headers["cache-control"] = "no-store"
         logger.log(
             logging.ERROR if failure else logging.INFO,
-            "request failed" if failure else "request completed",
+            "request failed" if failure else "request blocked" if blocked else "request completed",
             exc_info=failure,
             extra={
                 "request_id": request_id,

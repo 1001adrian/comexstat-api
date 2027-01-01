@@ -195,3 +195,24 @@ def test_login_is_also_rate_limited_per_ip_across_accounts(database_url):
         )
     assert blocked.status_code == 429
     assert int(blocked.headers["retry-after"]) >= 1
+
+
+def test_authenticated_requests_are_rate_limited_per_user(database_url):
+    with rate_limited_client(
+        database_url,
+        authenticated_user_max_requests=2,
+        global_ip_max_requests=1000,
+    ) as client:
+        assert client.post("/auth/register", json=CREDENTIALS).status_code == 201
+        token = client.post("/auth/login", json=CREDENTIALS).json()["access_token"]
+        headers = {"Authorization": f"Bearer {token}"}
+        assert client.get("/auth/me", headers=headers).status_code == 200
+        assert client.get("/trade-records", headers=headers).status_code == 200
+        blocked = client.get("/auth/me", headers=headers)
+        assert blocked.status_code == 429
+        assert int(blocked.headers["retry-after"]) >= 1
+        other = {"email": "other@example.com", "password": "correct horse battery"}
+        assert client.post("/auth/register", json=other).status_code == 201
+        other_token = client.post("/auth/login", json=other).json()["access_token"]
+        other_headers = {"Authorization": f"Bearer {other_token}"}
+        assert client.get("/auth/me", headers=other_headers).status_code == 200

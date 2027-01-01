@@ -144,6 +144,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with database.session() as session:
             yield session
 
+    def client_address(request: Request) -> str:
+        return request.client.host if request.client is not None else "unknown"
+
+    def enforce_rate_limit(limits: list[RateLimit]) -> None:
+        retry_after = rate_limiter.try_acquire(limits)
+        if retry_after is not None:
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                "too many attempts, try again later",
+                headers={"Retry-After": str(retry_after)},
+            )
+
     def current_user(
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
         session: Annotated[Session, Depends(get_session)],
@@ -156,19 +168,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = session.get(UserRecord, user_id)
         if user is None:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or expired token")
+        enforce_rate_limit(
+            [
+                RateLimit(
+                    key=f"global:user:{user.id}",
+                    max_events=resolved.authenticated_user_max_requests,
+                    window_seconds=resolved.authenticated_user_window_seconds,
+                )
+            ]
+        )
         return user
-
-    def client_address(request: Request) -> str:
-        return request.client.host if request.client is not None else "unknown"
-
-    def enforce_rate_limit(limits: list[RateLimit]) -> None:
-        retry_after = rate_limiter.try_acquire(limits)
-        if retry_after is not None:
-            raise HTTPException(
-                status.HTTP_429_TOO_MANY_REQUESTS,
-                "too many attempts, try again later",
-                headers={"Retry-After": str(retry_after)},
-            )
 
     @application.get("/robots.txt", include_in_schema=False)
     def robots():

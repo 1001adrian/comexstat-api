@@ -66,6 +66,8 @@ class Settings:
     register_ip_window_seconds: int = 3600
     global_ip_max_requests: int = 300
     global_ip_window_seconds: int = 60
+    authenticated_user_max_requests: int = 300
+    authenticated_user_window_seconds: int = 60
     block_scanner_user_agents: bool = True
 
     def __post_init__(self) -> None:
@@ -83,6 +85,8 @@ class Settings:
             self.register_ip_window_seconds,
             self.global_ip_max_requests,
             self.global_ip_window_seconds,
+            self.authenticated_user_max_requests,
+            self.authenticated_user_window_seconds,
         )
         if any(value < 1 for value in rate_limits):
             raise ConfigurationError("rate limit settings must be positive integers")
@@ -113,6 +117,12 @@ class Settings:
             ),
             global_ip_window_seconds=positive_int_from_environment(
                 "GLOBAL_IP_WINDOW_SECONDS", 60
+            ),
+            authenticated_user_max_requests=positive_int_from_environment(
+                "AUTHENTICATED_USER_MAX_REQUESTS", 300
+            ),
+            authenticated_user_window_seconds=positive_int_from_environment(
+                "AUTHENTICATED_USER_WINDOW_SECONDS", 60
             ),
             block_scanner_user_agents=bool_from_environment(
                 "BLOCK_SCANNER_USER_AGENTS", True

@@ -47,7 +47,13 @@ Development, Industry, Trade and Services (MDIC).
   to exercise; and a global per-address
   rate limit (300 requests per minute by default, tunable through
   `GLOBAL_IP_MAX_REQUESTS`/`GLOBAL_IP_WINDOW_SECONDS`) now caps every route,
-  not only authentication, returning `429` with `Retry-After`. `/health` and
+  not only authentication, returning `429` with `Retry-After`. Authenticated
+  requests additionally spend a per-user budget (300 per minute by default,
+  tunable through `AUTHENTICATED_USER_MAX_REQUESTS`/
+  `AUTHENTICATED_USER_WINDOW_SECONDS`), so one account cannot multiply its
+  allowance by rotating addresses; it does not solve the opposite case,
+  where many legitimate users behind one NAT still share the per-address
+  cap. `/health` and
   `/robots.txt` are exempt from the global cap so platform health checks and
   crawlers reading the rules are never throttled into a false outage. The
   real barrier remains authentication: without a valid token a bot reads

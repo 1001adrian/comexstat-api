@@ -47,3 +47,36 @@ def test_scanner_user_agent_can_still_read_robots_txt(client):
     response = client.get("/robots.txt", headers={"user-agent": "sqlmap/1.8.2"})
     assert response.status_code == 200
     assert "Disallow: /" in response.text
+
+
+def test_global_rate_limit_caps_requests_per_ip_on_every_route(database_url):
+    with guarded_client(database_url, global_ip_max_requests=3) as client:
+        for _ in range(3):
+            assert client.get("/trade-records").status_code == 401
+        blocked = client.get("/trade-records")
+        assert blocked.status_code == 429
+        assert int(blocked.headers["retry-after"]) >= 1
+        assert client.post("/auth/login", json={}).status_code == 429
+
+
+def test_health_and_robots_are_exempt_from_the_global_rate_limit(database_url):
+    with guarded_client(database_url, global_ip_max_requests=2) as client:
+        for _ in range(5):
+            assert client.get("/health").status_code == 200
+            assert client.get("/robots.txt").status_code == 200
+        assert client.get("/trade-records").status_code == 401
+        assert client.get("/trade-records").status_code == 401
+        assert client.get("/trade-records").status_code == 429
+        assert client.get("/health").status_code == 200
+
+
+def test_scanner_blocks_do_not_spend_the_global_budget(database_url):
+    with guarded_client(database_url, global_ip_max_requests=2) as client:
+        for _ in range(5):
+            blocked = client.get(
+                "/trade-records", headers={"user-agent": "sqlmap/1.8.2"}
+            )
+            assert blocked.status_code == 403
+        assert client.get("/trade-records").status_code == 401
+        assert client.get("/trade-records").status_code == 401
+        assert client.get("/trade-records").status_code == 429

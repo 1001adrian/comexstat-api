@@ -52,6 +52,8 @@ class Settings:
     login_ip_window_seconds: int = 900
     register_ip_max_attempts: int = 10
     register_ip_window_seconds: int = 3600
+    global_ip_max_requests: int = 300
+    global_ip_window_seconds: int = 60
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "database_url", normalized_database_url(self.database_url))
@@ -66,6 +68,8 @@ class Settings:
             self.login_ip_window_seconds,
             self.register_ip_max_attempts,
             self.register_ip_window_seconds,
+            self.global_ip_max_requests,
+            self.global_ip_window_seconds,
         )
         if any(value < 1 for value in rate_limits):
             raise ConfigurationError("rate limit settings must be positive integers")
@@ -90,5 +94,11 @@ class Settings:
             ),
             register_ip_window_seconds=positive_int_from_environment(
                 "REGISTER_IP_WINDOW_SECONDS", 3600
+            ),
+            global_ip_max_requests=positive_int_from_environment(
+                "GLOBAL_IP_MAX_REQUESTS", 300
+            ),
+            global_ip_window_seconds=positive_int_from_environment(
+                "GLOBAL_IP_WINDOW_SECONDS", 60
             ),
         )

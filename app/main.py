@@ -81,8 +81,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         blocked = request.url.path != "/robots.txt" and is_scanner_user_agent(
             request.headers.get("user-agent", "")
         )
+        retry_after = None
+        if not blocked and request.url.path not in ("/health", "/robots.txt"):
+            address = request.client.host if request.client is not None else "unknown"
+            retry_after = rate_limiter.try_acquire(
+                [
+                    RateLimit(
+                        key=f"global:ip:{address}",
+                        max_events=resolved.global_ip_max_requests,
+                        window_seconds=resolved.global_ip_window_seconds,
+                    )
+                ]
+            )
         if blocked:
             response = JSONResponse({"detail": "forbidden"}, status.HTTP_403_FORBIDDEN)
+        elif retry_after is not None:
+            response = JSONResponse(
+                {"detail": "too many requests, try again later"},
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": str(retry_after)},
+            )
         else:
             try:
                 response = await call_next(request)
@@ -104,7 +122,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response.headers["cache-control"] = "no-store"
         logger.log(
             logging.ERROR if failure else logging.INFO,
-            "request failed" if failure else "request blocked" if blocked else "request completed",
+            "request failed"
+            if failure
+            else "request blocked"
+            if blocked or retry_after is not None
+            else "request completed",
             exc_info=failure,
             extra={
                 "request_id": request_id,

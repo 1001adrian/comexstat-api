@@ -30,6 +30,23 @@ Development, Industry, Trade and Services (MDIC).
   from proxies listed in `FORWARDED_ALLOW_IPS` (localhost only by default), so
   behind a reverse proxy that setting decides whether addresses are per-visitor
   or shared.
+- Bot protection (added 2027-01-01), in three layers, because no single one
+  stops a bot that imitates a browser: `GET /robots.txt` disallows every
+  crawler (well-behaved ones obey; the rest ignore it); requests whose
+  `User-Agent` names a known vulnerability scanner (sqlmap, nikto, nmap,
+  nuclei, gobuster and similar) get `403` before routing or authentication,
+  without spending the rate-limit budget — trivially spoofed by changing the
+  header, so this only cuts scanner noise, and legitimate API clients such as
+  curl or httpx are deliberately not on the list; and a global per-address
+  rate limit (300 requests per minute by default, tunable through
+  `GLOBAL_IP_MAX_REQUESTS`/`GLOBAL_IP_WINDOW_SECONDS`) now caps every route,
+  not only authentication, returning `429` with `Retry-After`. `/health` and
+  `/robots.txt` are exempt from the global cap so platform health checks and
+  crawlers reading the rules are never throttled into a false outage. The
+  real barrier remains authentication: without a valid token a bot reads
+  nothing. A platform-level bot filter (for example Cloudflare in front of
+  the deploy) would be stronger than anything in-process and can be added
+  when the host is chosen.
 - Initial trade-record model (flow, year/month, NCM code, country, Brazilian UF,
   FOB value in USD cents, net weight in kg) with domain value objects validating
   each dimension and a unique constraint across dimensions.

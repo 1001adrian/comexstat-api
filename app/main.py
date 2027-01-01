@@ -78,8 +78,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request_id = supplied if REQUEST_ID_PATTERN.fullmatch(supplied) else str(uuid.uuid4())
         started = time.perf_counter()
         failure = None
-        blocked = request.url.path != "/robots.txt" and is_scanner_user_agent(
-            request.headers.get("user-agent", "")
+        blocked = (
+            resolved.block_scanner_user_agents
+            and request.url.path != "/robots.txt"
+            and is_scanner_user_agent(request.headers.get("user-agent", ""))
         )
         retry_after = None
         if not blocked and request.url.path not in ("/health", "/robots.txt"):

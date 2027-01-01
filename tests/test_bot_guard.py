@@ -1,9 +1,10 @@
 from contextlib import contextmanager
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.bot_guard import is_scanner_user_agent
-from app.config import Settings
+from app.config import ConfigurationError, Settings, bool_from_environment
 from app.main import create_app
 
 TEST_SECRET = "bot-guard-test-secret-with-32-plus-bytes"
@@ -41,6 +42,26 @@ def test_scanner_user_agent_is_forbidden_before_authentication(client):
     assert blocked.headers["x-content-type-options"] == "nosniff"
     allowed = client.get("/trade-records", headers={"user-agent": "curl/8.5.0"})
     assert allowed.status_code == 401
+
+
+def test_scanner_block_can_be_disabled_for_an_authorized_scan(database_url):
+    with guarded_client(database_url, block_scanner_user_agents=False) as client:
+        response = client.get("/trade-records", headers={"user-agent": "sqlmap/1.8.2"})
+        assert response.status_code == 401
+
+
+def test_scanner_block_switch_is_parsed_from_the_environment(monkeypatch):
+    monkeypatch.delenv("BLOCK_SCANNER_USER_AGENTS", raising=False)
+    assert bool_from_environment("BLOCK_SCANNER_USER_AGENTS", True) is True
+    for raw in ("false", "0", "no", "off", "FALSE"):
+        monkeypatch.setenv("BLOCK_SCANNER_USER_AGENTS", raw)
+        assert bool_from_environment("BLOCK_SCANNER_USER_AGENTS", True) is False
+    for raw in ("true", "1", "yes", "on"):
+        monkeypatch.setenv("BLOCK_SCANNER_USER_AGENTS", raw)
+        assert bool_from_environment("BLOCK_SCANNER_USER_AGENTS", False) is True
+    monkeypatch.setenv("BLOCK_SCANNER_USER_AGENTS", "sometimes")
+    with pytest.raises(ConfigurationError):
+        bool_from_environment("BLOCK_SCANNER_USER_AGENTS", True)
 
 
 def test_scanner_user_agent_can_still_read_robots_txt(client):

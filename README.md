@@ -37,7 +37,10 @@ Development, Industry, Trade and Services (MDIC).
   nuclei, gobuster and similar) get `403` before routing or authentication,
   without spending the rate-limit budget — trivially spoofed by changing the
   header, so this only cuts scanner noise, and legitimate API clients such as
-  curl or httpx are deliberately not on the list; and a global per-address
+  curl or httpx are deliberately not on the list. The scanner block can be
+  switched off with `BLOCK_SCANNER_USER_AGENTS=false`, because an authorized
+  vulnerability scan would otherwise be refused by the very check it is meant
+  to exercise; and a global per-address
   rate limit (300 requests per minute by default, tunable through
   `GLOBAL_IP_MAX_REQUESTS`/`GLOBAL_IP_WINDOW_SECONDS`) now caps every route,
   not only authentication, returning `429` with `Retry-After`. `/health` and

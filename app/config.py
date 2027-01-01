@@ -40,6 +40,18 @@ def positive_int_from_environment(name: str, default: int) -> int:
     return value
 
 
+def bool_from_environment(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    normalized = raw.strip().lower()
+    if normalized in ("true", "1", "yes", "on"):
+        return True
+    if normalized in ("false", "0", "no", "off"):
+        return False
+    raise ConfigurationError(f"{name} must be a boolean (true/false)")
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str
@@ -54,6 +66,7 @@ class Settings:
     register_ip_window_seconds: int = 3600
     global_ip_max_requests: int = 300
     global_ip_window_seconds: int = 60
+    block_scanner_user_agents: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "database_url", normalized_database_url(self.database_url))
@@ -100,5 +113,8 @@ class Settings:
             ),
             global_ip_window_seconds=positive_int_from_environment(
                 "GLOBAL_IP_WINDOW_SECONDS", 60
+            ),
+            block_scanner_user_agents=bool_from_environment(
+                "BLOCK_SCANNER_USER_AGENTS", True
             ),
         )

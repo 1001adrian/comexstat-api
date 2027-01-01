@@ -47,9 +47,15 @@ Development, Industry, Trade and Services (MDIC).
   to exercise; and a global per-address
   rate limit (300 requests per minute by default, tunable through
   `GLOBAL_IP_MAX_REQUESTS`/`GLOBAL_IP_WINDOW_SECONDS`) now caps every route,
-  not only authentication, returning `429` with `Retry-After`. Authenticated
-  requests additionally spend a per-user budget (300 per minute by default,
-  tunable through `AUTHENTICATED_USER_MAX_REQUESTS`/
+  not only authentication, returning `429` with `Retry-After`. That 300 is
+  an initial guess — five requests per second — chosen before any real
+  traffic exists, not a measured capacity: nothing is deployed yet, so
+  there is no usage data to calibrate against, and the honest move is to
+  revisit it once the deploy produces real numbers instead of presenting
+  it as tuned. Authenticated
+  requests additionally spend a per-user budget (also 300 per minute by
+  default, the same uncalibrated starting point, tunable through
+  `AUTHENTICATED_USER_MAX_REQUESTS`/
   `AUTHENTICATED_USER_WINDOW_SECONDS`), so one account cannot multiply its
   allowance by rotating addresses; it does not solve the opposite case,
   where many legitimate users behind one NAT still share the per-address

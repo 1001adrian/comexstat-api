@@ -8,7 +8,7 @@ Development, Industry, Trade and Services (MDIC).
 > AI assistance and reviewed by Adrian. It has no clients and is not running in
 > production. Commit dates are real; the project grows in small daily steps.
 
-## What exists today (day 5)
+## What exists today (day 6)
 
 - FastAPI application with structured JSON request logs (request id, method, path,
   status, duration).
@@ -248,9 +248,10 @@ cross-check), then rate limiting on the authentication endpoints (done
 
 1. Public deploy with HTTPS. The container side is ready (injected `PORT`
    and provider-style `DATABASE_URL` handled since 2026-12-31,
-   trusted-proxy forwarding and HSTS since 2027-01-01, and the scheduled
-   collection ready to enable on the host the same day); what remains
-   is choosing the host and provisioning it.
+   trusted-proxy forwarding and HSTS since 2027-01-01, the scheduled
+   collection ready to enable on the host the same day, and the
+   production Compose override with Caddy below since 2027-01-02); what
+   remains is provisioning the host and pointing a domain at it.
 
 Aggregation was already delivered on 2026-12-30 before this ordering was
 set; a working public address is worth more than another endpoint, so
@@ -271,6 +272,50 @@ schema is migrated on every deploy. Interactive docs at
 A database created before Alembic was introduced (by the old `create_all`
 startup) already has the initial schema: mark it instead of recreating it with
 `alembic stamp head`.
+
+## Running in production (prepared 2027-01-02, not deployed yet)
+
+`docker-compose.prod.yml` layers on top of the development file for a
+single small VM: Caddy terminates HTTPS with an automatically issued
+Let's Encrypt certificate for `DOMAIN` and is the only publicly
+reachable service (80/443); the api binds to loopback only and the
+database publishes no port at all. `POSTGRES_PASSWORD`, `JWT_SECRET`
+and `DOMAIN` are required interpolation variables, so Compose refuses
+to start instead of falling back to the development defaults in the
+base file. The Compose network is pinned to `172.28.0.0/16` and
+`FORWARDED_ALLOW_IPS` trusts exactly that subnet, because Caddy is the
+only way in and its address inside the network is not fixed; trusting
+`*` would also work here but would silently keep trusting everyone if
+the api port were ever published again. Services restart
+`unless-stopped`, container logs rotate at 10 MB x 3, the api has a
+`/health` healthcheck, and the `COLLECT_*` settings pass through to
+the api container so the scheduled collection can run there. Tests pin
+these properties (loopback-only api, no database port, required
+secrets, trusted subnet matching the network, certificate volumes),
+but the stack has not run on a real host yet: there is no host or
+domain until the deploy itself happens.
+
+On the host, with DNS for the domain already pointing at it and ports
+80/443 open:
+
+```bash
+cat > .env <<EOF
+DOMAIN=api.example.com
+POSTGRES_PASSWORD=$(openssl rand -hex 32)
+JWT_SECRET=$(openssl rand -hex 32)
+COLLECT_NCM_CODES=04090000
+COLLECT_WRITER_EMAIL=you@example.com
+EOF
+chmod 600 .env
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+curl https://api.example.com/health
+```
+
+The database password goes into a URL, so generate it hex (as above)
+instead of using characters that would need URL-encoding. Then
+register the writer account through the API, grant it write
+permission (see Access model), and add the weekly collection cron
+with both `-f` flags so it targets the production stack.
 
 ## Access model
 
